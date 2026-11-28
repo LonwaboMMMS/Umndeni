@@ -482,7 +482,8 @@ h1 { margin: 11px 0 7px; color: var(--navy); font-size: clamp(27px,3vw,35px); fo
 #accountArea .account-order-card { display: block; }
 #accountArea .account-order-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 #accountArea .address-default { display: flex; align-items: center; gap: 9px; margin: 14px 0; color: var(--muted); font-size: 13px; }
-#accountArea .address-default input { width: auto; }
+#accountArea .address-default { cursor: pointer; user-select: none; }
+#accountArea .address-default input[type="checkbox"] { appearance: auto; -webkit-appearance: checkbox; width: 18px; height: 18px; min-width: 18px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; pointer-events: auto; }
 #accountArea .account-extra form { margin-top: 18px; }
 #accountArea .account-extra .form-feedback { margin-top: 10px; }
 .saved-address-select { margin-bottom: 18px; }
