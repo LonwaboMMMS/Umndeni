@@ -144,7 +144,7 @@ final class Umndeni_Shop_Core {
             'methods' => 'POST', 'callback' => array($this, 'login_customer'),
             'permission_callback' => '__return_true'
         ));
-        register_rest_route(self::REST_NS, '/logout', array(
+        register_rest_route(self::REST_NS, '/password-reset/request', array('methods' => 'POST', 'callback' => array($this, 'request_password_reset'), 'permission_callback' => '__return_true'));\n        register_rest_route(self::REST_NS, '/password-reset/verify', array('methods' => 'POST', 'callback' => array($this, 'verify_password_reset'), 'permission_callback' => '__return_true'));\n        register_rest_route(self::REST_NS, '/logout', array(
             'methods' => 'POST', 'callback' => array($this, 'logout_customer'),
             'permission_callback' => 'is_user_logged_in'
         ));
@@ -269,6 +269,47 @@ final class Umndeni_Shop_Core {
         wp_set_current_user($signed->ID);
         wp_set_auth_cookie($signed->ID, true, is_ssl());
         return rest_ensure_response(array('success' => true, 'nonce' => wp_create_nonce('wp_rest'), 'customer' => $this->customer_data($signed->ID)));
+    }
+
+    public function request_password_reset($request) {
+        $email = sanitize_email((string) $request->get_param('email'));
+        if (!is_email($email)) return new WP_Error('invalid_email', 'Please enter a valid email address.', array('status' => 400));
+        $user = get_user_by('email', $email);
+        if (!$user) return new WP_Error('email_not_registered', 'This email address is not registered as an account on Umndeni.', array('status' => 404));
+        $key = 'umndn_reset_' . hash('sha256', strtolower($email));
+        $attempt_key = 'umndn_reset_rate_' . hash('sha256', strtolower($email) . '|' . (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field($_SERVER['REMOTE_ADDR']) : ''));
+        $attempts = (int) get_transient($attempt_key);
+        if ($attempts >= 3) return new WP_Error('rate_limited', 'Too many reset requests. Please try again in 30 minutes.', array('status' => 429));
+        set_transient($attempt_key, $attempts + 1, 30 * MINUTE_IN_SECONDS);
+        $code = (string) random_int(100000, 999999);
+        set_transient($key, array('user_id' => (int) $user->ID, 'hash' => wp_hash_password($code), 'attempts' => 0), 10 * MINUTE_IN_SECONDS);
+        $subject = 'Umndeni password reset code';
+        $message = "Your Umndeni password reset code is: {$code}\n\nThis code expires in 10 minutes and can be used once. If you did not request this, you can ignore this email.";
+        if (!wp_mail($email, $subject, $message)) { delete_transient($key); return new WP_Error('email_failed', 'We could not send the reset email. Please try again later.', array('status' => 500)); }
+        return rest_ensure_response(array('success' => true, 'message' => 'A six-digit reset code has been emailed to you.'));
+    }
+
+    public function verify_password_reset($request) {
+        $email = sanitize_email((string) $request->get_param('email'));
+        $code = preg_replace('/\\D/', '', (string) $request->get_param('code'));
+        $password = (string) $request->get_param('password');
+        $confirm = (string) $request->get_param('confirm_password');
+        if (!is_email($email) || strlen($code) !== 6) return new WP_Error('invalid_input', 'Enter a valid email and six-digit code.', array('status' => 400));
+        if (strlen($password) < 8) return new WP_Error('weak_password', 'Your password must be at least 8 characters.', array('status' => 400));
+        if ($password !== $confirm) return new WP_Error('password_mismatch', 'Your passwords do not match.', array('status' => 400));
+        $key = 'umndn_reset_' . hash('sha256', strtolower($email));
+        $record = get_transient($key);
+        if (!$record) return new WP_Error('expired_code', 'Your code has expired. Please request a new one.', array('status' => 400));
+        if ((int) $record['attempts'] >= 5) { delete_transient($key); return new WP_Error('attempt_limit', 'Too many incorrect attempts. Request a new code.', array('status' => 429)); }
+        if (!wp_check_password($code, $record['hash'])) {
+            $record['attempts'] = (int) $record['attempts'] + 1; set_transient($key, $record, 10 * MINUTE_IN_SECONDS);
+            return new WP_Error('incorrect_code', 'That six-digit code is incorrect.', array('status' => 400));
+        }
+        $user = get_userdata((int) $record['user_id']);
+        if (!$user || strtolower($user->user_email) !== strtolower($email)) { delete_transient($key); return new WP_Error('reset_invalid', 'This reset request is invalid. Please request a new code.', array('status' => 400)); }
+        wp_set_password($password, $user->ID);
+        delete_transient($key);
+        return rest_ensure_response(array('success' => true, 'message' => 'Your password has been reset. You can now log in.'));
     }
 
     public function logout_customer() {
