@@ -488,7 +488,7 @@ h1 { margin: 11px 0 7px; color: var(--navy); font-size: clamp(27px,3vw,35px); fo
 #accountArea .address-default { display: flex; align-items: center; gap: 9px; margin: 14px 0; color: var(--muted); font-size: 13px; }
 #accountArea .address-default { cursor: pointer; user-select: none; }
 #accountArea .address-default input[type="checkbox"] { appearance: none; -webkit-appearance: none; display: inline-grid; place-content: center; width: 18px; height: 18px; min-width: 18px; margin: 0; padding: 0; border: 2px solid var(--navy); border-radius: 4px; background: #fff; cursor: pointer; pointer-events: auto; }
-#accountArea .address-default input[type="checkbox"]:checked { border-color: var(--navy); background-color: var(--navy); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3 3 7-7' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: center; background-size: 14px 14px; }
+#accountArea .address-default input[type="checkbox"]:checked { border-color: var(--navy); background-color: #fff; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3 3 7-7' fill='none' stroke='%230E4366' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: center; background-size: 14px 14px; }
 #accountArea .address-default input[type="checkbox"]:focus-visible { outline: 2px solid rgba(14,67,102,.3); outline-offset: 2px; }
 #accountArea .account-extra form { margin-top: 18px; }
 #accountArea .account-extra .form-feedback { margin-top: 10px; }
