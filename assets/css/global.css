@@ -478,6 +478,10 @@ h1 { margin: 11px 0 7px; color: var(--navy); font-size: clamp(27px,3vw,35px); fo
 #accountArea .account-extra { margin-top: 18px; }
 #accountArea .account-extra h3 { margin: 5px 0 8px; color: var(--navy); }
 #accountArea .saved-address-card, #accountArea .account-order-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 15px 0; border-bottom: 1px solid var(--line); }
+#accountArea .saved-address-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+#accountArea .saved-address-actions .text-button,
+#accountArea .saved-address-actions .default-address-status { margin: 0; padding: 0; font-size: 11px; line-height: 1.4; font-weight: 700; white-space: nowrap; }
+#accountArea .saved-address-actions .default-address-status { color: var(--green); }
 #accountArea .saved-address-card p, #accountArea .account-order-card p { margin: 6px 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 #accountArea .account-order-card { display: block; }
 #accountArea .account-order-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
