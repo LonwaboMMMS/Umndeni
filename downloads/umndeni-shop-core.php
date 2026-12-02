@@ -214,6 +214,8 @@ final class Umndeni_Shop_Core {
      */
     public function ensure_shop_manager_role() {
         if (!get_role('umndn_shop_manager')) add_role('umndn_shop_manager', 'Umndeni Shop Manager', array('read' => true, 'umndn_manage_shop' => true));
+        $administrator = get_role('administrator');
+        if ($administrator) $administrator->add_cap('umndn_manage_shop');
     }
     public function can_manage_shop() {
         return is_user_logged_in() && (current_user_can('manage_options') || current_user_can('manage_woocommerce') || current_user_can('umndn_manage_shop'));
