@@ -813,8 +813,30 @@ final class Umndeni_Shop_Core {
             $this->payfast_itn_log('merchant_mismatch', array('order' => $order_number, 'remote_ip' => $remote_ip));
             return new WP_Error('invalid_merchant', 'PayFast merchant could not be verified.', array('status' => 403));
         }
-        $provided = sanitize_text_field($data['signature']);
-        $expected = $this->payfast_signature($data, (string) ($settings['payfast_passphrase'] ?? ''));
+        // PayFast ITNs use the exact posted field order. Unlike checkout
+        // signatures, blank fields must remain in the ITN parameter string.
+        // Match PayFast's documented ITN example: stripslashes each value,
+        // encode each field up to (but not including) signature, then append
+        // the configured passphrase.
+        foreach ($data as $key => $value) {
+            if (is_scalar($value)) {
+                $data[$key] = stripslashes((string) $value);
+            }
+        }
+        $provided = strtolower(sanitize_text_field($data['signature']));
+        $itn_parameters = '';
+        foreach ($data as $key => $value) {
+            if ($key === 'signature') break;
+            if (is_scalar($value)) {
+                $itn_parameters .= $key . '=' . urlencode((string) $value) . '&';
+            }
+        }
+        $itn_parameters = rtrim($itn_parameters, '&');
+        $passphrase = (string) ($settings['payfast_passphrase'] ?? '');
+        if ($passphrase !== '') {
+            $itn_parameters .= '&passphrase=' . urlencode($passphrase);
+        }
+        $expected = md5($itn_parameters);
         if (!hash_equals($expected, $provided)) {
             $this->payfast_itn_log('signature_mismatch', array('order' => $order_number, 'remote_ip' => $remote_ip));
             return new WP_Error('invalid_signature', 'PayFast signature verification failed.', array('status' => 400));
