@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Umndeni Shop Core
  * Description: WordPress customer accounts, Google sign-in, customer profiles and persistent shop orders for the Umndeni static shop.
- * Version: 1.3.5
+ * Version: 1.3.6
  * Author: Reverb Daily Media
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 if (!defined('ABSPATH')) exit;
 
 final class Umndeni_Shop_Core {
-    const VERSION = '1.3.5';
+    const VERSION = '1.3.6';
     const REST_NS = 'umndeni/v1';
     const OPTION = 'umndn_shop_settings';
 
@@ -28,6 +28,7 @@ final class Umndeni_Shop_Core {
         add_filter('rest_authentication_errors', array($this, 'allow_public_account_routes_without_nonce'), 99);
         add_action('admin_menu', array($this, 'admin_menu'));
         add_action('admin_init', array($this, 'register_settings'));
+        add_action('admin_post_umndn_retry_shiplogic', array($this, 'admin_retry_shiplogic'));
         add_action('init', array($this, 'google_oauth_routes'));
         add_action('rest_api_init', array($this, 'register_payfast_routes'));
         add_action('rest_api_init', array($this, 'register_bobgo_routes'));
@@ -73,6 +74,12 @@ final class Umndeni_Shop_Core {
             delivery_method varchar(80) NOT NULL DEFAULT '',
             tracking_number varchar(100) NOT NULL DEFAULT '',
             tracking_url text NULL,
+            shiplogic_payload longtext NULL,
+            shiplogic_shipment_id varchar(100) NOT NULL DEFAULT '',
+            shiplogic_tracking_reference varchar(100) NOT NULL DEFAULT '',
+            shiplogic_label_url text NULL,
+            shiplogic_status varchar(30) NOT NULL DEFAULT 'not_booked',
+            shiplogic_error text NULL,
             subtotal decimal(12,2) NOT NULL DEFAULT 0.00,
             delivery_fee decimal(12,2) NOT NULL DEFAULT 0.00,
             total decimal(12,2) NOT NULL DEFAULT 0.00,
@@ -571,6 +578,7 @@ final class Umndeni_Shop_Core {
 
             $safe_rates[] = array(
                 'id' => $service_id,
+                'provider_slug' => sanitize_key((string) ($rate['provider']['slug'] ?? $rate['provider_slug'] ?? 'tcg')),
                 'service_name' => $service_name,
                 'service_code' => $service_code,
                 'total_price' => $price,
@@ -589,6 +597,8 @@ final class Umndeni_Shop_Core {
             'rates' => $safe_rates,
             'items' => $clean_items,
             'address' => $address,
+            'collection' => $collection,
+            'parcels' => $shiplogic_parcels,
             'subtotal' => $subtotal
         ), 5 * MINUTE_IN_SECONDS);
 
@@ -634,6 +644,17 @@ final class Umndeni_Shop_Core {
         $delivery_fee = (float) $selected_rate['total_price'];
         $delivery_address = $quote['address']['street_address'] . ', ' . $quote['address']['local_area'] . ', ' . $quote['address']['city'] . ', ' . $quote['address']['zone'] . ', ' . $quote['address']['code'] . ', South Africa';
         $delivery_method = $selected_rate['service_name'] . ' (' . $selected_rate['service_code'] . ')';
+        $shiplogic_payload = array(
+            'provider_slug' => $selected_rate['provider_slug'] ?? 'tcg',
+            'service_level_code' => $selected_rate['service_code'],
+            'collection_address' => $quote['collection'],
+            'delivery_address' => $quote['address'],
+            'collection_contact' => array('name' => sanitize_text_field($settings['bobgo_collection_company'] ?? 'Umndeni'), 'email' => sanitize_email(get_option('admin_email'))),
+            'delivery_contact' => array('name' => $name, 'email' => $email, 'mobile_number' => $this->input_text($request, 'phone', 40)),
+            'parcels' => $quote['parcels'],
+            'declared_value' => (int) round($subtotal),
+            'customer_reference' => 'UMNDENI-' . $number
+        );
         $user_id = is_user_logged_in() ? get_current_user_id() : null;
         $access_token = wp_generate_password(48, false, false);
         $t = $this->tables(); $now = current_time('mysql');
@@ -643,6 +664,8 @@ final class Umndeni_Shop_Core {
             'customer_phone' => $this->input_text($request, 'phone', 40), 'business' => $this->input_text($request, 'business'),
             'delivery_address' => $delivery_address,
             'delivery_method' => $delivery_method,
+            'shiplogic_payload' => wp_json_encode($shiplogic_payload),
+            'shiplogic_status' => 'awaiting_payment',
             'subtotal' => $subtotal, 'delivery_fee' => $delivery_fee, 'total' => $subtotal + $delivery_fee,
             'status' => 'pending', 'payment_status' => 'pending', 'access_token_hash' => hash('sha256', $access_token), 'created_at' => $now, 'updated_at' => $now
         ));
@@ -663,6 +686,10 @@ final class Umndeni_Shop_Core {
             'phone' => $order->customer_phone, 'business' => $order->business,
             'delivery_address' => $order->delivery_address, 'delivery_method' => $order->delivery_method,
             'tracking_number' => $order->tracking_number ?? '', 'tracking_url' => $order->tracking_url ?? '',
+            'shiplogic_status' => $order->shiplogic_status ?? 'not_booked',
+            'shiplogic_tracking_reference' => $order->shiplogic_tracking_reference ?? '',
+            'shiplogic_label_url' => $order->shiplogic_label_url ?? '',
+            'shiplogic_error' => $order->shiplogic_error ?? '',
             'subtotal' => (float) $order->subtotal, 'delivery_fee' => (float) $order->delivery_fee,
             'total' => (float) $order->total, 'status' => $order->status,
             'payment_status' => $order->payment_status, 'created_at' => $order->created_at, 'items' => $items
@@ -910,7 +937,63 @@ final class Umndeni_Shop_Core {
             }
         }
         $this->payfast_itn_log('payment_confirmed', array('order' => $order_number, 'payment_status' => 'paid'));
+        $this->create_shiplogic_shipment((int) $order->id);
         return new WP_REST_Response(array('received' => true), 200);
+    }
+
+
+    private function create_shiplogic_shipment($order_id) {
+        global $wpdb;
+        $t = $this->tables();
+        $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE id = %d", $order_id));
+        if (!$order || $order->payment_status !== 'paid') return new WP_Error('not_paid', 'Only paid orders can be sent to ShipLogic.');
+        if (!empty($order->shiplogic_shipment_id)) return true;
+        $settings = get_option(self::OPTION, array());
+        $api_key = trim((string) ($settings['courier_guy_api_key'] ?? ''));
+        $payload = json_decode((string) ($order->shiplogic_payload ?? ''), true);
+        if (!$api_key || !is_array($payload) || empty($payload['service_level_code']) || empty($payload['parcels'])) {
+            $wpdb->update($t['orders'], array('shiplogic_status' => 'failed', 'shiplogic_error' => 'ShipLogic credentials or saved shipment details are missing.'), array('id' => $order_id));
+            return new WP_Error('shiplogic_not_ready', 'ShipLogic credentials or saved shipment details are missing.');
+        }
+        $base = (($settings['courier_guy_environment'] ?? 'sandbox') === 'live') ? 'https://api.portal.thecourierguy.co.za/v2' : 'https://api.shiplogic.com/v2';
+        $response = wp_remote_post($base . '/shipments', array(
+            'timeout' => 30,
+            'headers' => array('Authorization' => 'Bearer ' . $api_key, 'Content-Type' => 'application/json', 'Accept' => 'application/json'),
+            'body' => wp_json_encode($payload)
+        ));
+        if (is_wp_error($response)) {
+            $message = $response->get_error_message();
+            $wpdb->update($t['orders'], array('shiplogic_status' => 'failed', 'shiplogic_error' => substr($message, 0, 1000)), array('id' => $order_id));
+            return $response;
+        }
+        $code = wp_remote_retrieve_response_code($response);
+        $raw = wp_remote_retrieve_body($response);
+        $body = json_decode($raw, true);
+        if ($code < 200 || $code >= 300 || !is_array($body) || empty($body['id'])) {
+            $message = is_array($body) ? ($body['message'] ?? $body['error'] ?? wp_json_encode($body)) : wp_strip_all_tags($raw);
+            $wpdb->update($t['orders'], array('shiplogic_status' => 'failed', 'shiplogic_error' => substr((string) $message, 0, 1000)), array('id' => $order_id));
+            error_log('[Umndeni ShipLogic booking] ' . wp_json_encode(array('order' => $order->order_number, 'http_status' => $code, 'message' => substr((string) $message, 0, 500))));
+            return new WP_Error('shiplogic_booking_failed', 'ShipLogic booking failed: ' . substr((string) $message, 0, 300));
+        }
+        $tracking = sanitize_text_field((string) ($body['custom_tracking_reference'] ?? $body['short_tracking_reference'] ?? $body['tracking_reference'] ?? ''));
+        $wpdb->update($t['orders'], array(
+            'shiplogic_shipment_id' => sanitize_text_field((string) $body['id']),
+            'shiplogic_tracking_reference' => $tracking,
+            'tracking_number' => $tracking,
+            'shiplogic_status' => 'booked',
+            'shiplogic_error' => '',
+            'updated_at' => current_time('mysql')
+        ), array('id' => $order_id));
+        return true;
+    }
+
+    public function admin_retry_shiplogic() {
+        if (!current_user_can('manage_options')) wp_die('You are not allowed to do this.');
+        $order_id = absint($_GET['order_id'] ?? 0);
+        check_admin_referer('umndn_retry_shiplogic_' . $order_id);
+        $this->create_shiplogic_shipment($order_id);
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-orders'));
+        exit;
     }
 
     public function register_settings() {
@@ -985,11 +1068,17 @@ final class Umndeni_Shop_Core {
         if (!current_user_can('manage_options')) return;
         global $wpdb; $t = $this->tables();
         $orders = $wpdb->get_results("SELECT * FROM {$t['orders']} ORDER BY id DESC LIMIT 100");
-        echo '<div class="wrap"><h1>Umndeni Orders</h1><table class="widefat striped"><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Order status</th><th>Payment</th><th>Date</th></tr></thead><tbody>';
+        echo '<div class="wrap"><h1>Umndeni Orders</h1><table class="widefat striped"><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Order status</th><th>Payment</th><th>ShipLogic</th><th>Date</th></tr></thead><tbody>';
         foreach ($orders as $o) {
-            echo '<tr><td>' . esc_html($o->order_number) . '</td><td>' . esc_html($o->customer_name . ' — ' . $o->customer_email) . '</td><td>R' . esc_html(number_format((float) $o->total, 2)) . '</td><td>' . esc_html($o->status) . '</td><td>' . esc_html($o->payment_status) . '</td><td>' . esc_html($o->created_at) . '</td></tr>';
+            $ship_cell = esc_html($o->shiplogic_status ?? 'not_booked');
+            if ($o->payment_status === 'paid' && empty($o->shiplogic_shipment_id)) {
+                $retry_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_retry_shiplogic_' . (int) $o->id);
+                $ship_cell .= '<br><a class="button button-small" href="' . esc_url($retry_url) . '">Retry booking</a>';
+            }
+            if (!empty($o->shiplogic_tracking_reference)) $ship_cell .= '<br><small>' . esc_html($o->shiplogic_tracking_reference) . '</small>';
+            echo '<tr><td>' . esc_html($o->order_number) . '</td><td>' . esc_html($o->customer_name . ' — ' . $o->customer_email) . '</td><td>R' . esc_html(number_format((float) $o->total, 2)) . '</td><td>' . esc_html($o->status) . '</td><td>' . esc_html($o->payment_status) . '</td><td>' . $ship_cell . '</td><td>' . esc_html($o->created_at) . '</td></tr>';
         }
-        if (!$orders) echo '<tr><td colspan="6">No orders yet.</td></tr>';
+        if (!$orders) echo '<tr><td colspan="7">No orders yet.</td></tr>';
         echo '</tbody></table><p>Order status updates are available through the secured REST endpoint; an editable admin screen will be added in a later version.</p></div>';
     }
 
