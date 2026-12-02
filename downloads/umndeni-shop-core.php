@@ -790,39 +790,80 @@ final class Umndeni_Shop_Core {
         return in_array($remote, array_unique($ips), true);
     }
 
+    private function payfast_itn_log($event, $context = array()) {
+        $safe = array('event' => sanitize_key($event), 'time' => current_time('mysql'));
+        foreach ($context as $key => $value) {
+            if (is_scalar($value) || $value === null) $safe[sanitize_key($key)] = is_string($value) ? substr(sanitize_text_field($value), 0, 300) : $value;
+        }
+        error_log('[Umndeni PayFast ITN] ' . wp_json_encode($safe));
+    }
+
     public function payfast_itn($request) {
         global $wpdb;
         $settings = $this->payfast_settings();
         $data = $request->get_body_params();
         if (empty($data) && !empty($_POST)) $data = wp_unslash($_POST);
-        if (empty($data['signature'])) return new WP_Error('invalid_signature', 'Missing PayFast signature.', array('status' => 400));
-        if (empty($settings['payfast_merchant_id']) || !isset($data['merchant_id']) || !hash_equals((string) $settings['payfast_merchant_id'], (string) $data['merchant_id'])) return new WP_Error('invalid_merchant', 'PayFast merchant could not be verified.', array('status' => 403));
+        $order_number = sanitize_text_field($data['m_payment_id'] ?? '');
+        $remote_ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '';
+        if (empty($data['signature'])) {
+            $this->payfast_itn_log('missing_signature', array('order' => $order_number, 'remote_ip' => $remote_ip));
+            return new WP_Error('invalid_signature', 'Missing PayFast signature.', array('status' => 400));
+        }
+        if (empty($settings['payfast_merchant_id']) || !isset($data['merchant_id']) || !hash_equals((string) $settings['payfast_merchant_id'], (string) $data['merchant_id'])) {
+            $this->payfast_itn_log('merchant_mismatch', array('order' => $order_number, 'remote_ip' => $remote_ip));
+            return new WP_Error('invalid_merchant', 'PayFast merchant could not be verified.', array('status' => 403));
+        }
         $provided = sanitize_text_field($data['signature']);
         $expected = $this->payfast_signature($data, (string) ($settings['payfast_passphrase'] ?? ''));
-        if (!hash_equals($expected, $provided)) return new WP_Error('invalid_signature', 'PayFast signature verification failed.', array('status' => 400));
-        if (!$this->payfast_valid_source_ip()) return new WP_Error('invalid_source', 'Payment notification source could not be verified.', array('status' => 403));
+        if (!hash_equals($expected, $provided)) {
+            $this->payfast_itn_log('signature_mismatch', array('order' => $order_number, 'remote_ip' => $remote_ip));
+            return new WP_Error('invalid_signature', 'PayFast signature verification failed.', array('status' => 400));
+        }
+        if (!$this->payfast_valid_source_ip()) {
+            $this->payfast_itn_log('source_ip_rejected', array('order' => $order_number, 'remote_ip' => $remote_ip));
+            return new WP_Error('invalid_source', 'Payment notification source could not be verified.', array('status' => 403));
+        }
         $sandbox = !empty($settings['payfast_sandbox']);
         $validate_url = $sandbox ? 'https://sandbox.payfast.co.za/eng/query/validate' : 'https://www.payfast.co.za/eng/query/validate';
         $validation = wp_remote_post($validate_url, array('timeout' => 20, 'body' => $data));
-        if (is_wp_error($validation) || wp_remote_retrieve_response_code($validation) !== 200 || trim(wp_remote_retrieve_body($validation)) !== 'VALID') {
+        if (is_wp_error($validation)) {
+            $this->payfast_itn_log('validation_request_error', array('order' => $order_number, 'error' => $validation->get_error_message()));
+            return new WP_Error('itn_validation_failed', 'PayFast transaction validation failed.', array('status' => 400));
+        }
+        $validation_code = wp_remote_retrieve_response_code($validation);
+        $validation_body = trim(wp_remote_retrieve_body($validation));
+        if ($validation_code !== 200 || $validation_body !== 'VALID') {
+            $this->payfast_itn_log('validation_rejected', array('order' => $order_number, 'http_code' => $validation_code, 'response' => $validation_body));
             return new WP_Error('itn_validation_failed', 'PayFast transaction validation failed.', array('status' => 400));
         }
         if (empty($data['m_payment_id']) || empty($data['payment_status']) || $data['payment_status'] !== 'COMPLETE') {
+            $this->payfast_itn_log('notification_ignored', array('order' => $order_number, 'payment_status' => $data['payment_status'] ?? 'missing'));
             return new WP_REST_Response(array('received' => true, 'ignored' => true), 200);
         }
         $t = $this->tables();
-        $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE order_number = %s", sanitize_text_field($data['m_payment_id'])));
-        if (!$order) return new WP_Error('order_not_found', 'Matching order not found.', array('status' => 404));
-        if (number_format((float) $order->total, 2, '.', '') !== number_format((float) ($data['amount_gross'] ?? 0), 2, '.', '')) {
+        $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE order_number = %s", $order_number));
+        if (!$order) {
+            $this->payfast_itn_log('order_not_found', array('order' => $order_number));
+            return new WP_Error('order_not_found', 'Matching order not found.', array('status' => 404));
+        }
+        $order_total = number_format((float) $order->total, 2, '.', '');
+        $paid_total = number_format((float) ($data['amount_gross'] ?? 0), 2, '.', '');
+        if ($order_total !== $paid_total) {
+            $this->payfast_itn_log('amount_mismatch', array('order' => $order_number, 'order_total' => $order_total, 'paid_total' => $paid_total));
             return new WP_Error('amount_mismatch', 'Payment amount does not match the order total.', array('status' => 400));
         }
         if ($order->payment_status !== 'paid') {
-            $wpdb->update($t['orders'], array(
+            $updated = $wpdb->update($t['orders'], array(
                 'payment_status' => 'paid', 'status' => 'processing',
                 'payment_reference' => sanitize_text_field($data['pf_payment_id'] ?? ''),
                 'updated_at' => current_time('mysql')
             ), array('id' => $order->id));
+            if ($updated === false) {
+                $this->payfast_itn_log('database_update_failed', array('order' => $order_number, 'db_error' => $wpdb->last_error));
+                return new WP_Error('order_update_failed', 'Order payment status could not be updated.', array('status' => 500));
+            }
         }
+        $this->payfast_itn_log('payment_confirmed', array('order' => $order_number, 'payment_status' => 'paid'));
         return new WP_REST_Response(array('received' => true), 200);
     }
 
