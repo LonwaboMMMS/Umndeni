@@ -676,17 +676,23 @@ final class Umndeni_Shop_Core {
         $user_id = get_current_user_id();
         $user = wp_get_current_user();
         $email = sanitize_email($user->user_email);
-        // Include older guest-checkout orders for this account's verified WordPress email.
-        // Claim only unassigned orders; never reassign an order belonging to another user.
+        // Include older guest-checkout orders for this account's WordPress email.
+        // Some existing installations may store an unassigned user_id as 0 rather than NULL.
+        // Only claim unassigned rows; never expose or reassign another customer's order.
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM {$t['orders']} WHERE user_id = %d OR (user_id IS NULL AND customer_email = %s) ORDER BY id DESC LIMIT 100",
+            "SELECT * FROM {$t['orders']} WHERE user_id = %d OR ((user_id IS NULL OR user_id = 0) AND LOWER(customer_email) = LOWER(%s)) ORDER BY id DESC LIMIT 100",
             $user_id,
             $email
         ));
         if ($rows) {
             foreach ($rows as $row) {
                 if (empty($row->user_id)) {
-                    $wpdb->update($t['orders'], array('user_id' => $user_id, 'updated_at' => current_time('mysql')), array('id' => (int) $row->id, 'user_id' => null));
+                    $wpdb->query($wpdb->prepare(
+                        "UPDATE {$t['orders']} SET user_id = %d, updated_at = %s WHERE id = %d AND (user_id IS NULL OR user_id = 0)",
+                        $user_id,
+                        current_time('mysql'),
+                        (int) $row->id
+                    ));
                     $row->user_id = $user_id;
                 }
             }
