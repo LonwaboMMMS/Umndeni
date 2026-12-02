@@ -544,8 +544,19 @@ final class Umndeni_Shop_Core {
         }
 
         $status = wp_remote_retrieve_response_code($response);
-        $body = json_decode(wp_remote_retrieve_body($response), true);
+        $raw_body = wp_remote_retrieve_body($response);
+        $body = json_decode($raw_body, true);
         if ($status < 200 || $status >= 300 || !is_array($body)) {
+            // Log only courier error details, never credentials or customer address fields.
+            $diagnostic = array('http_status' => (int) $status);
+            if (is_array($body)) {
+                foreach (array('error', 'errors', 'message', 'detail', 'code') as $field) {
+                    if (isset($body[$field])) $diagnostic[$field] = $body[$field];
+                }
+            } else {
+                $diagnostic['response'] = substr(wp_strip_all_tags((string) $raw_body), 0, 1000);
+            }
+            error_log('[Umndeni ShipLogic quote] ' . wp_json_encode($diagnostic));
             return new WP_Error('shiplogic_quote_failed', 'The Courier Guy could not return delivery options. Please check the delivery address and courier account settings.', array('status' => 502));
         }
 
