@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Umndeni Shop Core
  * Description: WordPress customer accounts, Google sign-in, customer profiles and persistent shop orders for the Umndeni static shop.
- * Version: 1.3.3
+ * Version: 1.3.4
  * Author: Reverb Daily Media
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 if (!defined('ABSPATH')) exit;
 
 final class Umndeni_Shop_Core {
-    const VERSION = '1.3.3';
+    const VERSION = '1.3.4';
     const REST_NS = 'umndeni/v1';
     const OPTION = 'umndn_shop_settings';
 
@@ -454,7 +454,11 @@ final class Umndeni_Shop_Core {
     public function bobgo_quote($request) {
         $settings = get_option(self::OPTION, array());
         $api_key = trim((string) ($settings['courier_guy_api_key'] ?? ''));
-        $provider_id = trim((string) ($settings['courier_guy_provider_id'] ?? ''));
+        $provider_id_setting = trim((string) ($settings['courier_guy_provider_id'] ?? ''));
+        if ($provider_id_setting !== '' && !ctype_digit($provider_id_setting)) {
+            return new WP_Error('shiplogic_provider_id_invalid', 'The ShipLogic Provider ID must be a numeric ID. LON001 is an account code, not a numeric Provider ID. Please enter the numeric Provider ID supplied by The Courier Guy.', array('status' => 503));
+        }
+        $provider_id = $provider_id_setting !== '' ? (int) $provider_id_setting : 0;
         $collection = $this->bobgo_address_settings($settings);
 
         if (!$api_key || !$provider_id || empty($collection['street_address']) || empty($collection['city']) || empty($collection['zone']) || empty($collection['code'])) {
@@ -881,7 +885,7 @@ final class Umndeni_Shop_Core {
         echo '<tr><th>Environment</th><td><label><input type="checkbox" name="' . esc_attr(self::OPTION) . '[payfast_sandbox]" value="1" ' . checked(!empty($settings['payfast_sandbox']), true, false) . '> Enable sandbox/test mode</label></td></tr></table>';
         echo '<h2>The Courier Guy (ShipLogic)</h2><p>Enter your ShipLogic API credentials here. The API key is stored privately in WordPress and is never sent to the shop browser. Select Sandbox while testing; switch to Live when your production account is ready.</p><table class="form-table">';
         echo '<tr><th>ShipLogic API Key</th><td><input type="password" autocomplete="new-password" class="regular-text" name="' . esc_attr(self::OPTION) . '[courier_guy_api_key]" value="" placeholder="Leave blank to keep saved API key"></td></tr>';
-        echo '<tr><th>Provider / Account Code</th><td><input type="text" class="regular-text" name="' . esc_attr(self::OPTION) . '[courier_guy_provider_id]" value="' . esc_attr($settings['courier_guy_provider_id'] ?? 'LON001') . '" placeholder="e.g. LON001"><p class="description">Change this when The Courier Guy gives you your live account code.</p></td></tr>';
+        echo '<tr><th>ShipLogic Provider ID (numeric)</th><td><input type="text" inputmode="numeric" pattern="[0-9]+" class="regular-text" name="' . esc_attr(self::OPTION) . '[courier_guy_provider_id]" value="' . esc_attr($settings['courier_guy_provider_id'] ?? '') . '" placeholder="Numeric Provider ID"><p class="description">Enter the numeric Provider ID supplied by The Courier Guy. Your account code (for example LON001) is not the same as this ID.</p></td></tr>';
         echo '<tr><th>Environment</th><td><select name="' . esc_attr(self::OPTION) . '[courier_guy_environment]"><option value="sandbox" ' . selected(($settings['courier_guy_environment'] ?? 'sandbox'), 'sandbox', false) . '>Sandbox / Testing</option><option value="live" ' . selected(($settings['courier_guy_environment'] ?? 'sandbox'), 'live', false) . '>Live / Production</option></select></td></tr>';
         echo '<tr><th>Collection company</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_company]" value="' . esc_attr($settings['bobgo_collection_company'] ?? '') . '"></td></tr>';
         foreach (array('street' => 'Collection street address', 'area' => 'Collection suburb / area', 'city' => 'Collection city', 'zone' => 'Collection province', 'code' => 'Collection postal code') as $key => $label) echo '<tr><th>' . esc_html($label) . '</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_' . esc_attr($key) . ']" value="' . esc_attr($settings['bobgo_collection_' . $key] ?? '') . '"></td></tr>';
