@@ -257,7 +257,7 @@ final class Umndeni_Shop_Core {
     }
     public function admin_send_password_reset() {
         if (!$this->is_primary_shop_admin()) wp_die('You are not allowed to do this.');
-        $user_id = absint($_POST['user_id'] ?? 0); check_admin_referer('umndn_send_password_reset_' . $user_id);
+        $user_id = absint($_POST['user_id'] ?? 0); check_admin_referer('umndn_send_password_reset');
         $user = get_userdata($user_id); $status = 'failed';
         if ($user && !is_wp_error(retrieve_password($user->user_login))) $status = 'sent';
         wp_safe_redirect(admin_url('admin.php?page=umndeni-access&reset=' . $status)); exit;
@@ -278,9 +278,8 @@ final class Umndeni_Shop_Core {
         echo '<hr><h2>Send a password reset link</h2><p>Choose an account; WordPress emails its standard one-time reset link to that account.</p><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="umndn_send_password_reset"><select name="user_id" required><option value="">Choose an account</option>';
         foreach ($users as $user) echo '<option value="' . (int) $user->ID . '">' . esc_html($user->display_name . ' — ' . $user->user_email) . '</option>';
         echo '</select> ';
+        wp_nonce_field('umndn_send_password_reset');
         echo '<button class="button button-secondary">Send reset link</button>';
-        // The nonce is bound to the selected user ID by a small inline submit handler.
-        echo '<input type="hidden" name="_wpnonce" value=""><script>document.currentScript.previousElementSibling.previousElementSibling.addEventListener("submit",function(e){var id=this.querySelector("[name=user_id]").value;var n=this.querySelector("[name=_wpnonce]");n.value="";});</script>';
         echo '</form></div>';
     }
 
@@ -1269,7 +1268,7 @@ final class Umndeni_Shop_Core {
     }
 
     public function orders_page() {
-        if (!current_user_can('manage_options')) return;
+        if (!$this->can_manage_shop()) return;
         global $wpdb; $t = $this->tables();
         $orders = $wpdb->get_results("SELECT * FROM {$t['orders']} ORDER BY id DESC LIMIT 100");
         echo '<div class="wrap"><h1>Umndeni Orders</h1><table class="widefat striped"><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Order status</th><th>Payment</th><th>ShipLogic</th><th>Date</th></tr></thead><tbody>';
