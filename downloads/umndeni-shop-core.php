@@ -453,48 +453,53 @@ final class Umndeni_Shop_Core {
 
     public function bobgo_quote($request) {
         $settings = get_option(self::OPTION, array());
-        $api_key = trim((string) ($settings['bobgo_api_key'] ?? ''));
+        $api_key = trim((string) ($settings['courier_guy_api_key'] ?? ''));
+        $provider_id = trim((string) ($settings['courier_guy_provider_id'] ?? ''));
         $collection = $this->bobgo_address_settings($settings);
-        if (!$api_key || empty($collection['street_address']) || empty($collection['city']) || empty($collection['zone']) || empty($collection['code'])) {
-            return new WP_Error('bobgo_not_configured', 'Delivery quotations are not configured yet. Please contact the shop.', array('status' => 503));
+
+        if (!$api_key || !$provider_id || empty($collection['street_address']) || empty($collection['city']) || empty($collection['zone']) || empty($collection['code'])) {
+            return new WP_Error('shiplogic_not_configured', 'The Courier Guy delivery settings are incomplete. Please contact the shop.', array('status' => 503));
         }
 
         $items = $request->get_param('items');
         if (!is_array($items) || empty($items) || count($items) > 30) {
             return new WP_Error('invalid_items', 'Your cart does not contain valid items.', array('status' => 400));
         }
+
         $catalog = $this->catalog();
-        $bobgo_items = array();
+        $shiplogic_parcels = array();
         $clean_items = array();
         $subtotal = 0.0;
+
         foreach ($items as $item) {
             $pid = isset($item['product_id']) ? sanitize_key($item['product_id']) : '';
             $qty = isset($item['quantity']) ? absint($item['quantity']) : 0;
             if (!isset($catalog[$pid]) || $qty < 1 || $qty > 100) {
                 return new WP_Error('invalid_item', 'One or more order items are invalid.', array('status' => 400));
             }
+
             $p = $catalog[$pid];
             $prefix = $pid === 'umndeni-petroleum-jelly-100g' ? 'bobgo_100g_' : 'bobgo_250g_';
             $length = (float) ($settings[$prefix . 'length'] ?? 0);
             $width = (float) ($settings[$prefix . 'width'] ?? 0);
             $height = (float) ($settings[$prefix . 'height'] ?? 0);
             $weight = (float) ($settings[$prefix . 'weight'] ?? 0);
+
             if ($length <= 0 || $width <= 0 || $height <= 0 || $weight <= 0) {
-                return new WP_Error('bobgo_parcels_missing', 'Parcel measurements have not been configured yet. Please contact the shop.', array('status' => 503));
+                return new WP_Error('shiplogic_parcels_missing', 'Parcel measurements have not been configured yet. Please contact the shop.', array('status' => 503));
             }
-            $line = $p['price'] * $qty;
-            $subtotal += $line;
+
+            $subtotal += $p['price'] * $qty;
             $clean_items[] = array('product_id' => $pid, 'quantity' => $qty);
-            $bobgo_items[] = array(
-                'description' => $p['name'] . ' — ' . $p['variant'],
-                'sku' => $pid,
-                'price' => $p['price'],
-                'quantity' => $qty,
-                'length_cm' => $length,
-                'width_cm' => $width,
-                'height_cm' => $height,
-                'weight_kg' => $weight
-            );
+            for ($i = 0; $i < $qty; $i++) {
+                $shiplogic_parcels[] = array(
+                    'parcel_description' => $p['name'] . ' - ' . $p['variant'],
+                    'submitted_length_cm' => $length,
+                    'submitted_width_cm' => $width,
+                    'submitted_height_cm' => $height,
+                    'submitted_weight_kg' => $weight
+                );
+            }
         }
 
         $delivery = $request->get_param('delivery_address');
@@ -512,46 +517,72 @@ final class Umndeni_Shop_Core {
             return new WP_Error('delivery_required', 'Please complete your street address, city, province and postal code.', array('status' => 400));
         }
 
-        $base = !empty($settings['bobgo_sandbox']) ? 'https://api.sandbox.bobgo.co.za/v2' : 'https://api.bobgo.co.za/v2';
-        $response = wp_remote_post($base . '/rates-at-checkout', array(
+        $base = (($settings['courier_guy_environment'] ?? 'sandbox') === 'live')
+            ? 'https://api.portal.thecourierguy.co.za/v2'
+            : 'https://api.shiplogic.com/v2';
+
+        $payload = array(
+            'provider_id' => $provider_id,
+            'collection_address' => $collection,
+            'delivery_address' => $address,
+            'parcels' => $shiplogic_parcels,
+            'declared_value' => (int) round($subtotal)
+        );
+
+        $response = wp_remote_post($base . '/rates', array(
             'timeout' => 25,
-            'headers' => array('Authorization' => 'Bearer ' . $api_key, 'Content-Type' => 'application/json', 'Accept' => 'application/json'),
-            'body' => wp_json_encode(array(
-                'collection_address' => $collection,
-                'delivery_address' => $address,
-                'items' => $bobgo_items,
-                'order_total_price' => $subtotal
-            ))
+            'headers' => array(
+                'Authorization' => 'Bearer ' . $api_key,
+                'Content-Type' => 'application/json',
+                'Accept' => 'application/json'
+            ),
+            'body' => wp_json_encode($payload)
         ));
-        if (is_wp_error($response)) return new WP_Error('bobgo_unavailable', 'We could not reach the delivery service. Please try again.', array('status' => 502));
+
+        if (is_wp_error($response)) {
+            return new WP_Error('shiplogic_unavailable', 'We could not reach The Courier Guy. Please try again.', array('status' => 502));
+        }
+
         $status = wp_remote_retrieve_response_code($response);
         $body = json_decode(wp_remote_retrieve_body($response), true);
-        if ($status < 200 || $status >= 300) {
-            return new WP_Error('bobgo_quote_failed', 'A delivery quote could not be obtained. Please check your address or try again.', array('status' => 502));
+        if ($status < 200 || $status >= 300 || !is_array($body)) {
+            return new WP_Error('shiplogic_quote_failed', 'The Courier Guy could not return delivery options. Please check the delivery address and courier account settings.', array('status' => 502));
         }
+
         $rates = isset($body['rates']) && is_array($body['rates']) ? $body['rates'] : array();
-        if (!$rates) return rest_ensure_response(array('success' => true, 'rates' => array(), 'message' => 'No delivery services are available for this address.'));
-        $token = wp_generate_password(48, false, false);
         $safe_rates = array();
         foreach ($rates as $rate) {
-            if (!isset($rate['id'], $rate['service_name'], $rate['service_code'], $rate['total_price'])) continue;
-            $price = (float) $rate['total_price'];
-            if ($price < 0 || $price > 5000) continue;
+            if (!is_array($rate)) continue;
+            $service = isset($rate['service_level']) && is_array($rate['service_level']) ? $rate['service_level'] : array();
+            $service_code = sanitize_text_field((string) ($service['code'] ?? $rate['service_level_code'] ?? ''));
+            $service_name = sanitize_text_field((string) ($service['name'] ?? $rate['service_level_name'] ?? $service_code));
+            $service_id = (string) ($service['id'] ?? $rate['service_level_id'] ?? $service_code);
+            $price = (float) ($rate['rate'] ?? 0);
+            if ($service_id === '' || $service_code === '' || $price < 0 || $price > 5000) continue;
+
             $safe_rates[] = array(
-                'id' => (string) $rate['id'],
-                'service_name' => sanitize_text_field($rate['service_name']),
-                'service_code' => sanitize_text_field($rate['service_code']),
+                'id' => $service_id,
+                'service_name' => $service_name,
+                'service_code' => $service_code,
                 'total_price' => $price,
-                'min_delivery_date' => sanitize_text_field($rate['min_delivery_date'] ?? ''),
-                'max_delivery_date' => sanitize_text_field($rate['max_delivery_date'] ?? ''),
-                'type' => sanitize_key($rate['type'] ?? 'door')
+                'min_delivery_date' => sanitize_text_field((string) ($service['delivery_date_from'] ?? $rate['estimated_delivery_from'] ?? '')),
+                'max_delivery_date' => sanitize_text_field((string) ($service['delivery_date_to'] ?? $rate['estimated_delivery_to'] ?? '')),
+                'type' => 'door'
             );
         }
-        if (!$safe_rates) return rest_ensure_response(array('success' => true, 'rates' => array(), 'message' => 'No delivery services are available for this address.'));
-        set_transient('umndn_bobgo_quote_' . hash('sha256', $token), array(
-            'rates' => $safe_rates, 'items' => $clean_items, 'address' => $address,
+
+        if (!$safe_rates) {
+            return rest_ensure_response(array('success' => true, 'rates' => array(), 'message' => 'No delivery services are available for this address.'));
+        }
+
+        $token = wp_generate_password(48, false, false);
+        set_transient('umndn_shiplogic_quote_' . hash('sha256', $token), array(
+            'rates' => $safe_rates,
+            'items' => $clean_items,
+            'address' => $address,
             'subtotal' => $subtotal
-        ), 20 * MINUTE_IN_SECONDS);
+        ), 5 * MINUTE_IN_SECONDS);
+
         return rest_ensure_response(array('success' => true, 'quote_token' => $token, 'rates' => $safe_rates));
     }
 
@@ -573,7 +604,7 @@ final class Umndeni_Shop_Core {
             $clean_items[] = array('product_id' => $pid, 'product_name' => $p['name'], 'variant' => $p['variant'], 'quantity' => $qty, 'unit_price' => $p['price'], 'line_total' => $line);
         }
         $quote_token = sanitize_text_field((string) $request->get_param('quote_token'));
-        $quote = $quote_token ? get_transient('umndn_bobgo_quote_' . hash('sha256', $quote_token)) : false;
+        $quote = $quote_token ? get_transient('umndn_shiplogic_quote_' . hash('sha256', $quote_token)) : false;
         if (!$quote || !isset($quote['rates'], $quote['items'], $quote['subtotal'])) {
             return new WP_Error('delivery_quote_expired', 'Your delivery quote has expired. Please get a new quote.', array('status' => 400));
         }
@@ -609,7 +640,7 @@ final class Umndeni_Shop_Core {
         $order_id = (int) $wpdb->insert_id;
         if (!$order_id) return new WP_Error('order_failed', 'The order could not be saved. Please try again.', array('status' => 500));
         foreach ($clean_items as $item) $wpdb->insert($t['items'], $item + array('order_id' => $order_id));
-        delete_transient('umndn_bobgo_quote_' . hash('sha256', $quote_token));
+        delete_transient('umndn_shiplogic_quote_' . hash('sha256', $quote_token));
         return new WP_REST_Response(array('success' => true, 'order_id' => $order_id, 'order_number' => $number, 'total' => $subtotal + $delivery_fee, 'payment_status' => 'pending', 'payment_token' => $access_token), 201);
     }
 
