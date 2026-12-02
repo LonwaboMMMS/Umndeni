@@ -523,3 +523,7 @@ h1 { margin: 11px 0 7px; color: var(--navy); font-size: clamp(27px,3vw,35px); fo
 
 /* Hide the default delivery address checkbox from the customer form. */
 #accountArea #savedAddressForm .address-default { display: none !important; }
+
+/* Keep courier estimates simple on checkout, including legacy markup. */
+#deliveryQuoteOptions small,#deliveryQuoteOptions .delivery-rate-meta,#deliveryQuoteOptions .delivery-rate-dates,#deliveryQuoteOptions .delivery-rate-estimate{display:none!important}
+#deliveryQuoteOptions .delivery-rate-option{position:relative;z-index:1;pointer-events:auto;cursor:pointer}
