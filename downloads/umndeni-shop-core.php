@@ -192,6 +192,14 @@ final class Umndeni_Shop_Core {
             'methods' => 'POST', 'callback' => array($this, 'admin_update_order'),
             'permission_callback' => array($this, 'can_manage_shop')
         ));
+        register_rest_route(self::REST_NS, '/admin/orders', array(
+            'methods' => 'GET', 'callback' => array($this, 'admin_list_orders'),
+            'permission_callback' => array($this, 'can_manage_shop')
+        ));
+        register_rest_route(self::REST_NS, '/admin/accounts', array(
+            'methods' => 'GET', 'callback' => array($this, 'admin_list_accounts'),
+            'permission_callback' => array($this, 'is_primary_shop_admin')
+        ));
         register_rest_route(self::REST_NS, '/admin/access-requests', array(
             'methods' => 'GET', 'callback' => array($this, 'admin_access_requests'),
             'permission_callback' => array($this, 'can_manage_shop')
@@ -225,6 +233,32 @@ final class Umndeni_Shop_Core {
         $user = wp_get_current_user();
         return strtolower($user->user_email) === 'lonwabommms@gmail.com';
     }
+    public function admin_list_orders() {
+        global $wpdb; $t = $this->tables();
+        $orders = $wpdb->get_results("SELECT * FROM {$t['orders']} ORDER BY id DESC LIMIT 200");
+        $out = array();
+        foreach ($orders as $order) {
+            $items = $wpdb->get_results($wpdb->prepare("SELECT product_name, variant, quantity, unit_price, line_total FROM {$t['items']} WHERE order_id = %d", $order->id), ARRAY_A);
+            $out[] = array(
+                'id' => (int) $order->id, 'order_number' => $order->order_number,
+                'customer_name' => $order->customer_name, 'customer_email' => $order->customer_email,
+                'customer_phone' => $order->customer_phone, 'delivery_address' => $order->delivery_address,
+                'delivery_method' => $order->delivery_method, 'tracking_number' => $order->tracking_number,
+                'tracking_url' => $order->tracking_url, 'shiplogic_status' => $order->shiplogic_status,
+                'shiplogic_shipment_id' => $order->shiplogic_shipment_id, 'total' => (float) $order->total,
+                'status' => $order->status, 'payment_status' => $order->payment_status,
+                'created_at' => $order->created_at, 'items' => $items
+            );
+        }
+        return rest_ensure_response($out);
+    }
+    public function admin_list_accounts() {
+        $users = get_users(array('orderby' => 'display_name', 'order' => 'ASC', 'number' => 200));
+        $out = array();
+        foreach ($users as $user) $out[] = array('id' => (int) $user->ID, 'name' => $user->display_name, 'email' => $user->user_email, 'role' => implode(', ', $user->roles), 'status' => get_user_meta($user->ID, 'umndn_admin_access_status', true));
+        return rest_ensure_response($out);
+    }
+
     public function admin_access_requests() {
         $users = get_users(array('meta_key' => 'umndn_admin_access_status', 'meta_value' => 'pending', 'number' => 100));
         $out = array();
