@@ -29,6 +29,7 @@ final class Umndeni_Shop_Core {
         add_action('admin_menu', array($this, 'admin_menu'));
         add_action('admin_init', array($this, 'register_settings'));
         add_action('admin_post_umndn_retry_shiplogic', array($this, 'admin_retry_shiplogic'));
+        add_action('admin_post_umndn_rebuild_retry_shiplogic', array($this, 'admin_rebuild_retry_shiplogic'));
         add_action('init', array($this, 'google_oauth_routes'));
         add_action('rest_api_init', array($this, 'register_payfast_routes'));
         add_action('rest_api_init', array($this, 'register_bobgo_routes'));
@@ -992,6 +993,100 @@ final class Umndeni_Shop_Core {
         return true;
     }
 
+
+    /**
+     * Rebuild a missing ShipLogic payload for a paid order using its saved
+     * order items, delivery address, customer details and current parcel settings.
+     */
+    public function admin_rebuild_retry_shiplogic() {
+        if (!current_user_can('manage_options')) wp_die('You are not allowed to do this.');
+        $order_id = absint($_GET['order_id'] ?? 0);
+        check_admin_referer('umndn_rebuild_retry_shiplogic_' . $order_id);
+        global $wpdb;
+        $t = $this->tables();
+        $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE id = %d", $order_id));
+        if (!$order || $order->payment_status !== 'paid' || !empty($order->shiplogic_shipment_id)) {
+            wp_safe_redirect(admin_url('admin.php?page=umndeni-orders'));
+            exit;
+        }
+
+        $settings = get_option(self::OPTION, array());
+        $items = $wpdb->get_results($wpdb->prepare("SELECT product_id, product_name, variant, quantity FROM {$t['items']} WHERE order_id = %d ORDER BY id ASC", $order_id), ARRAY_A);
+        $address_parts = array_map('trim', explode(',', (string) $order->delivery_address));
+        if (count($address_parts) < 6) {
+            $wpdb->update($t['orders'], array('shiplogic_status' => 'failed', 'shiplogic_error' => 'Cannot rebuild shipment: the saved delivery address is incomplete.'), array('id' => $order_id));
+            wp_safe_redirect(admin_url('admin.php?page=umndeni-orders'));
+            exit;
+        }
+
+        // The stored format is street, area, city, province, postal code, South Africa.
+        $country = array_pop($address_parts);
+        $postal = array_pop($address_parts);
+        $zone = array_pop($address_parts);
+        $city = array_pop($address_parts);
+        $area = array_pop($address_parts);
+        $street = implode(', ', $address_parts);
+        $delivery_address = array(
+            'type' => 'residential',
+            'street_address' => $street,
+            'local_area' => $area,
+            'city' => $city,
+            'zone' => $zone,
+            'country' => 'ZA',
+            'code' => $postal
+        );
+
+        $delivery_method = (string) $order->delivery_method;
+        if (!preg_match('/\(([^()]*)\)\s*$/', $delivery_method, $service_match)) {
+            $wpdb->update($t['orders'], array('shiplogic_status' => 'failed', 'shiplogic_error' => 'Cannot rebuild shipment: the selected courier service code is missing.'), array('id' => $order_id));
+            wp_safe_redirect(admin_url('admin.php?page=umndeni-orders'));
+            exit;
+        }
+        $service_code = sanitize_text_field($service_match[1]);
+        $collection = $this->bobgo_address_settings($settings);
+        $parcels = array();
+        foreach ($items as $item) {
+            $pid = sanitize_key($item['product_id']);
+            $prefix = $pid === 'umndeni-petroleum-jelly-100g' ? 'bobgo_100g_' : ($pid === 'umndeni-petroleum-jelly-250g' ? 'bobgo_250g_' : '');
+            if (!$prefix) continue;
+            $length = (float) ($settings[$prefix . 'length'] ?? 0);
+            $width = (float) ($settings[$prefix . 'width'] ?? 0);
+            $height = (float) ($settings[$prefix . 'height'] ?? 0);
+            $weight = (float) ($settings[$prefix . 'weight'] ?? 0);
+            if ($length <= 0 || $width <= 0 || $height <= 0 || $weight <= 0) continue;
+            for ($i = 0; $i < (int) $item['quantity']; $i++) {
+                $parcels[] = array(
+                    'parcel_description' => sanitize_text_field($item['product_name'] . ' - ' . $item['variant']),
+                    'submitted_length_cm' => $length,
+                    'submitted_width_cm' => $width,
+                    'submitted_height_cm' => $height,
+                    'submitted_weight_kg' => $weight
+                );
+            }
+        }
+        if (!$items || !$parcels || empty($collection['street_address']) || empty($collection['city']) || empty($collection['zone']) || empty($collection['code']) || !$delivery_address['street_address'] || !$delivery_address['city'] || !$delivery_address['zone'] || !$delivery_address['code']) {
+            $wpdb->update($t['orders'], array('shiplogic_status' => 'failed', 'shiplogic_error' => 'Cannot rebuild shipment: saved items, parcel measurements or collection/delivery address details are incomplete.'), array('id' => $order_id));
+            wp_safe_redirect(admin_url('admin.php?page=umndeni-orders'));
+            exit;
+        }
+
+        $payload = array(
+            'provider_slug' => 'tcg',
+            'service_level_code' => $service_code,
+            'collection_address' => $collection,
+            'delivery_address' => $delivery_address,
+            'collection_contact' => array('name' => sanitize_text_field($collection['company'] ?: 'Umndeni'), 'email' => sanitize_email(get_option('admin_email'))),
+            'delivery_contact' => array('name' => sanitize_text_field($order->customer_name), 'email' => sanitize_email($order->customer_email), 'mobile_number' => sanitize_text_field($order->customer_phone)),
+            'parcels' => $parcels,
+            'declared_value' => (int) round((float) $order->subtotal),
+            'customer_reference' => sanitize_text_field($order->order_number)
+        );
+        $wpdb->update($t['orders'], array('shiplogic_payload' => wp_json_encode($payload), 'shiplogic_status' => 'awaiting_payment', 'shiplogic_error' => '', 'updated_at' => current_time('mysql')), array('id' => $order_id));
+        $this->create_shiplogic_shipment($order_id);
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-orders'));
+        exit;
+    }
+
     public function admin_retry_shiplogic() {
         if (!current_user_can('manage_options')) wp_die('You are not allowed to do this.');
         $order_id = absint($_GET['order_id'] ?? 0);
@@ -1077,9 +1172,15 @@ final class Umndeni_Shop_Core {
         foreach ($orders as $o) {
             $ship_cell = esc_html($o->shiplogic_status ?? 'not_booked');
             if ($o->payment_status === 'paid' && empty($o->shiplogic_shipment_id)) {
-                $retry_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_retry_shiplogic_' . (int) $o->id);
-                $ship_cell .= '<br><a class="button button-small" href="' . esc_url($retry_url) . '">Retry booking</a>';
+                if (empty($o->shiplogic_payload)) {
+                    $rebuild_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_rebuild_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_rebuild_retry_shiplogic_' . (int) $o->id);
+                    $ship_cell .= '<br><a class="button button-small" href="' . esc_url($rebuild_url) . '">Rebuild &amp; retry</a>';
+                } else {
+                    $retry_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_retry_shiplogic_' . (int) $o->id);
+                    $ship_cell .= '<br><a class="button button-small" href="' . esc_url($retry_url) . '">Retry booking</a>';
+                }
             }
+            if (!empty($o->shiplogic_error)) $ship_cell .= '<br><small>' . esc_html($o->shiplogic_error) . '</small>';
             if (!empty($o->shiplogic_tracking_reference)) $ship_cell .= '<br><small>' . esc_html($o->shiplogic_tracking_reference) . '</small>';
             echo '<tr><td>' . esc_html($o->order_number) . '</td><td>' . esc_html($o->customer_name . ' — ' . $o->customer_email) . '</td><td>R' . esc_html(number_format((float) $o->total, 2)) . '</td><td>' . esc_html($o->status) . '</td><td>' . esc_html($o->payment_status) . '</td><td>' . $ship_cell . '</td><td>' . esc_html($o->created_at) . '</td></tr>';
         }
