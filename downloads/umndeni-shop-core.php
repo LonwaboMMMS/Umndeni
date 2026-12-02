@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Umndeni Shop Core
  * Description: WordPress customer accounts, Google sign-in, customer profiles and persistent shop orders for the Umndeni static shop.
- * Version: 1.3.8
+ * Version: 1.3.9
  * Author: Reverb Daily Media
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 if (!defined('ABSPATH')) exit;
 
 final class Umndeni_Shop_Core {
-    const VERSION = '1.3.8';
+    const VERSION = '1.3.9';
     const REST_NS = 'umndeni/v1';
     const OPTION = 'umndn_shop_settings';
 
@@ -1088,6 +1088,12 @@ final class Umndeni_Shop_Core {
             $wpdb->update($t['orders'], array('shiplogic_status' => 'failed', 'shiplogic_error' => 'ShipLogic credentials or saved shipment details are missing.'), array('id' => $order_id));
             return new WP_Error('shiplogic_not_ready', 'ShipLogic credentials or saved shipment details are missing.');
         }
+        $payload['collection_contact'] = is_array($payload['collection_contact'] ?? null) ? $payload['collection_contact'] : array();
+        $payload['collection_contact']['name'] = $payload['collection_contact']['name'] ?? sanitize_text_field($settings['bobgo_collection_company'] ?? 'Umndeni');
+        $payload['collection_contact']['email'] = $payload['collection_contact']['email'] ?? sanitize_email(get_option('admin_email'));
+        $payload['collection_contact']['mobile_number'] = sanitize_text_field($settings['bobgo_collection_phone'] ?? '');
+        $payload['special_instructions_collection'] = sanitize_textarea_field($settings['bobgo_collection_instructions'] ?? '');
+        $wpdb->update($t['orders'], array('shiplogic_payload' => wp_json_encode($payload)), array('id' => $order_id));
         $base = (($settings['courier_guy_environment'] ?? 'sandbox') === 'live') ? 'https://api.portal.thecourierguy.co.za/v2' : 'https://api.shiplogic.com/v2';
         $response = wp_remote_post($base . '/shipments', array(
             'timeout' => 30,
@@ -1255,6 +1261,8 @@ final class Umndeni_Shop_Core {
             'bobgo_api_key' => !empty($input['bobgo_api_key']) ? sanitize_text_field($input['bobgo_api_key']) : (get_option(self::OPTION, array())['bobgo_api_key'] ?? ''),
             'bobgo_sandbox' => !empty($input['bobgo_sandbox']) ? 1 : 0,
             'bobgo_collection_company' => sanitize_text_field($input['bobgo_collection_company'] ?? ''),
+            'bobgo_collection_phone' => sanitize_text_field($input['bobgo_collection_phone'] ?? ''),
+            'bobgo_collection_instructions' => sanitize_textarea_field($input['bobgo_collection_instructions'] ?? ''),
             'bobgo_collection_street' => sanitize_text_field($input['bobgo_collection_street'] ?? ''),
             'bobgo_collection_area' => sanitize_text_field($input['bobgo_collection_area'] ?? ''),
             'bobgo_collection_city' => sanitize_text_field($input['bobgo_collection_city'] ?? ''),
@@ -1293,6 +1301,8 @@ final class Umndeni_Shop_Core {
         echo '<tr><th>ShipLogic API Key</th><td><input type="password" autocomplete="new-password" class="regular-text" name="' . esc_attr(self::OPTION) . '[courier_guy_api_key]" value="" placeholder="Leave blank to keep saved API key"></td></tr>';
         echo '<tr><th>Environment</th><td><select name="' . esc_attr(self::OPTION) . '[courier_guy_environment]"><option value="sandbox" ' . selected(($settings['courier_guy_environment'] ?? 'sandbox'), 'sandbox', false) . '>Sandbox / Testing</option><option value="live" ' . selected(($settings['courier_guy_environment'] ?? 'sandbox'), 'live', false) . '>Live / Production</option></select></td></tr>';
         echo '<tr><th>Collection company</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_company]" value="' . esc_attr($settings['bobgo_collection_company'] ?? '') . '"></td></tr>';
+        echo '<tr><th>Collection telephone number</th><td><input type="tel" class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_phone]" value="' . esc_attr($settings['bobgo_collection_phone'] ?? '') . '" placeholder="e.g. 082 123 4567"><p class="description">The number The Courier Guy can call about collecting your parcels.</p></td></tr>';
+        echo '<tr><th>Collection / shipping instructions</th><td><textarea class="large-text" rows="3" name="' . esc_attr(self::OPTION) . '[bobgo_collection_instructions]">' . esc_textarea($settings['bobgo_collection_instructions'] ?? '') . '</textarea><p class="description">Optional instructions for the courier at the collection address.</p></td></tr>';
         foreach (array('street' => 'Collection street address', 'area' => 'Collection suburb / area', 'city' => 'Collection city', 'zone' => 'Collection province', 'code' => 'Collection postal code') as $key => $label) echo '<tr><th>' . esc_html($label) . '</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_' . esc_attr($key) . ']" value="' . esc_attr($settings['bobgo_collection_' . $key] ?? '') . '"></td></tr>';
         echo '</table><h3>Parcel measurements (per package)</h3><p>Enter dimensions in centimetres and packed weight in kilograms after measuring each box.</p><table class="form-table">';
         foreach (array('100g' => '80 units × 100g package', '250g' => '48 units × 250g package') as $size => $label) {
