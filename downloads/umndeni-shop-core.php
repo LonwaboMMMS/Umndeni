@@ -29,6 +29,7 @@ final class Umndeni_Shop_Core {
         add_action('admin_menu', array($this, 'admin_menu'));
         add_action('admin_init', array($this, 'register_settings'));
         add_action('admin_post_umndn_retry_shiplogic', array($this, 'admin_retry_shiplogic'));
+        add_action('admin_post_umndn_mark_packed', array($this, 'admin_mark_packed'));
         add_action('admin_post_umndn_rebuild_retry_shiplogic', array($this, 'admin_rebuild_retry_shiplogic'));
         add_action('init', array($this, 'google_oauth_routes'));
         add_action('rest_api_init', array($this, 'register_payfast_routes'));
@@ -1087,6 +1088,20 @@ final class Umndeni_Shop_Core {
         exit;
     }
 
+    public function admin_mark_packed() {
+        if (!current_user_can('manage_options')) wp_die('You are not allowed to do this.');
+        $order_id = absint($_GET['order_id'] ?? 0);
+        check_admin_referer('umndn_mark_packed_' . $order_id);
+        global $wpdb;
+        $t = $this->tables();
+        $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE id = %d", $order_id));
+        if ($order && $order->payment_status === 'paid' && !empty($order->shiplogic_shipment_id) && in_array($order->status, array('processing', 'packed'), true)) {
+            $wpdb->update($t['orders'], array('status' => 'packed', 'updated_at' => current_time('mysql')), array('id' => $order_id));
+        }
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-orders'));
+        exit;
+    }
+
     public function admin_retry_shiplogic() {
         if (!current_user_can('manage_options')) wp_die('You are not allowed to do this.');
         $order_id = absint($_GET['order_id'] ?? 0);
@@ -1178,6 +1193,14 @@ final class Umndeni_Shop_Core {
                 } else {
                     $retry_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_retry_shiplogic_' . (int) $o->id);
                     $ship_cell .= '<br><a class="button button-small" href="' . esc_url($retry_url) . '">Retry booking</a>';
+                }
+            }
+            if ($o->payment_status === 'paid' && !empty($o->shiplogic_shipment_id) && in_array($o->status, array('processing', 'packed'), true)) {
+                if ($o->status === 'processing') {
+                    $packed_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_mark_packed&order_id=' . (int) $o->id), 'umndn_mark_packed_' . (int) $o->id);
+                    $ship_cell .= '<br><a class="button button-small" href="' . esc_url($packed_url) . '">Mark as packed</a>';
+                } else {
+                    $ship_cell .= '<br><small>Parcel packed — ready for collection</small>';
                 }
             }
             if (!empty($o->shiplogic_error)) $ship_cell .= '<br><small>' . esc_html($o->shiplogic_error) . '</small>';
