@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Umndeni Shop Core
  * Description: WordPress customer accounts, Google sign-in, customer profiles and persistent shop orders for the Umndeni static shop.
- * Version: 1.4.0
+ * Version: 1.5.0
  * Author: Reverb Daily Media
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 if (!defined('ABSPATH')) exit;
 
 final class Umndeni_Shop_Core {
-    const VERSION = '1.4.0';
+    const VERSION = '1.5.0';
     const REST_NS = 'umndeni/v1';
     const OPTION = 'umndn_shop_settings';
 
@@ -31,6 +31,10 @@ final class Umndeni_Shop_Core {
         add_action('admin_post_umndn_retry_shiplogic', array($this, 'admin_retry_shiplogic'));
         add_action('admin_post_umndn_mark_packed', array($this, 'admin_mark_packed'));
         add_action('admin_post_umndn_rebuild_retry_shiplogic', array($this, 'admin_rebuild_retry_shiplogic'));
+        add_action('admin_post_umndn_order_trash', array($this, 'admin_order_trash'));
+        add_action('admin_post_umndn_order_restore', array($this, 'admin_order_restore'));
+        add_action('admin_post_umndn_order_delete', array($this, 'admin_order_delete'));
+        add_action('admin_post_umndn_orders_bulk', array($this, 'admin_orders_bulk'));
         add_action('admin_post_umndn_approve_shop_user', array($this, 'admin_approve_shop_user'));
         add_action('admin_post_umndn_send_password_reset', array($this, 'admin_send_password_reset'));
         add_action('init', array($this, 'ensure_shop_manager_role'), 1);
@@ -85,6 +89,7 @@ final class Umndeni_Shop_Core {
             shiplogic_label_url text NULL,
             shiplogic_status varchar(30) NOT NULL DEFAULT 'not_booked',
             shiplogic_error text NULL,
+            trashed_at datetime NULL,
             subtotal decimal(12,2) NOT NULL DEFAULT 0.00,
             delivery_fee decimal(12,2) NOT NULL DEFAULT 0.00,
             total decimal(12,2) NOT NULL DEFAULT 0.00,
@@ -235,7 +240,7 @@ final class Umndeni_Shop_Core {
     }
     public function admin_list_orders() {
         global $wpdb; $t = $this->tables();
-        $orders = $wpdb->get_results("SELECT * FROM {$t['orders']} ORDER BY id DESC LIMIT 200");
+        $orders = $wpdb->get_results("SELECT * FROM {$t['orders']} WHERE trashed_at IS NULL ORDER BY id DESC LIMIT 200");
         $out = array();
         foreach ($orders as $order) {
             $items = $wpdb->get_results($wpdb->prepare("SELECT product_name, variant, quantity, unit_price, line_total FROM {$t['items']} WHERE order_id = %d", $order->id), ARRAY_A);
@@ -835,7 +840,7 @@ final class Umndeni_Shop_Core {
         // Some existing installations may store an unassigned user_id as 0 rather than NULL.
         // Only claim unassigned rows; never expose or reassign another customer's order.
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM {$t['orders']} WHERE user_id = %d OR ((user_id IS NULL OR user_id = 0) AND LOWER(customer_email) = LOWER(%s)) ORDER BY id DESC LIMIT 100",
+            "SELECT * FROM {$t['orders']} WHERE trashed_at IS NULL AND (user_id = %d OR ((user_id IS NULL OR user_id = 0) AND LOWER(customer_email) = LOWER(%s))) ORDER BY id DESC LIMIT 100",
             $user_id,
             $email
         ));
@@ -1320,36 +1325,113 @@ final class Umndeni_Shop_Core {
         submit_button(); echo '</form><hr><p>REST API base: <code>' . esc_html(rest_url(self::REST_NS . '/')) . '</code></p></div>';
     }
 
+    public function admin_order_trash() {
+        if (!$this->can_manage_shop()) wp_die('You are not allowed to do this.');
+        $id = absint($_GET['order_id'] ?? 0);
+        check_admin_referer('umndn_order_trash_' . $id);
+        global $wpdb; $t = $this->tables();
+        $wpdb->update($t['orders'], array('trashed_at' => current_time('mysql'), 'updated_at' => current_time('mysql')), array('id' => $id));
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-orders'));
+        exit;
+    }
+
+    public function admin_order_restore() {
+        if (!$this->can_manage_shop()) wp_die('You are not allowed to do this.');
+        $id = absint($_GET['order_id'] ?? 0);
+        check_admin_referer('umndn_order_restore_' . $id);
+        global $wpdb; $t = $this->tables();
+        $wpdb->update($t['orders'], array('trashed_at' => null, 'updated_at' => current_time('mysql')), array('id' => $id));
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-orders&view=trash'));
+        exit;
+    }
+
+    public function admin_order_delete() {
+        if (!$this->can_manage_shop()) wp_die('You are not allowed to do this.');
+        $id = absint($_GET['order_id'] ?? 0);
+        check_admin_referer('umndn_order_delete_' . $id);
+        global $wpdb; $t = $this->tables();
+        $is_trashed = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$t['orders']} WHERE id = %d AND trashed_at IS NOT NULL", $id));
+        if ($is_trashed) {
+            $wpdb->delete($t['items'], array('order_id' => $id), array('%d'));
+            $wpdb->delete($t['orders'], array('id' => $id), array('%d'));
+        }
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-orders&view=trash'));
+        exit;
+    }
+
+    public function admin_orders_bulk() {
+        if (!$this->can_manage_shop()) wp_die('You are not allowed to do this.');
+        check_admin_referer('umndn_orders_bulk');
+        $ids = array_values(array_unique(array_filter(array_map('absint', (array) ($_POST['order_ids'] ?? array())))));
+        $action = sanitize_key($_POST['bulk_action'] ?? '');
+        if (!$ids || !in_array($action, array('trash', 'restore', 'delete'), true)) {
+            wp_safe_redirect(admin_url('admin.php?page=umndeni-orders')); exit;
+        }
+        global $wpdb; $t = $this->tables();
+        foreach ($ids as $id) {
+            if ($action === 'trash') {
+                $wpdb->update($t['orders'], array('trashed_at' => current_time('mysql'), 'updated_at' => current_time('mysql')), array('id' => $id));
+            } elseif ($action === 'restore') {
+                $wpdb->update($t['orders'], array('trashed_at' => null, 'updated_at' => current_time('mysql')), array('id' => $id));
+            } else {
+                $exists = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$t['orders']} WHERE id = %d AND trashed_at IS NOT NULL", $id));
+                if ($exists) {
+                    $wpdb->delete($t['items'], array('order_id' => $id), array('%d'));
+                    $wpdb->delete($t['orders'], array('id' => $id), array('%d'));
+                }
+            }
+        }
+        $destination = ($action === 'restore') ? '' : '&view=trash';
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-orders' . $destination));
+        exit;
+    }
+
     public function orders_page() {
         if (!$this->can_manage_shop()) return;
         global $wpdb; $t = $this->tables();
-        $orders = $wpdb->get_results("SELECT * FROM {$t['orders']} ORDER BY id DESC LIMIT 100");
-        echo '<div class="wrap"><h1>Umndeni Orders</h1><table class="widefat striped"><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Order status</th><th>Payment</th><th>ShipLogic</th><th>Date</th></tr></thead><tbody>';
+        $view = (isset($_GET['view']) && $_GET['view'] === 'trash') ? 'trash' : 'active';
+        $where = ($view === 'trash') ? 'trashed_at IS NOT NULL' : 'trashed_at IS NULL';
+        $orders = $wpdb->get_results("SELECT * FROM {$t['orders']} WHERE {$where} ORDER BY id DESC LIMIT 200");
+        $active_count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$t['orders']} WHERE trashed_at IS NULL");
+        $trash_count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$t['orders']} WHERE trashed_at IS NOT NULL");
+        echo '<div class="wrap"><h1>Umndeni Orders</h1>';
+        echo '<nav class="nav-tab-wrapper"><a class="nav-tab ' . ($view === 'active' ? 'nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=umndeni-orders')) . '">Orders (' . $active_count . ')</a><a class="nav-tab ' . ($view === 'trash' ? 'nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=umndeni-orders&view=trash')) . '">Trash (' . $trash_count . ')</a></nav>';
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" onsubmit="return confirm(this.bulk_action.value === \'delete\' ? \'Permanently delete selected orders? This cannot be undone.\' : \'Apply this action to the selected orders?\');">';
+        echo '<input type="hidden" name="action" value="umndn_orders_bulk">';
+        wp_nonce_field('umndn_orders_bulk');
+        echo '<p><select name="bulk_action" required><option value="">Bulk actions</option>';
+        if ($view === 'active') echo '<option value="trash">Move to trash</option>';
+        else echo '<option value="restore">Restore</option><option value="delete">Delete permanently</option>';
+        echo '</select> <button type="submit" class="button action">Apply</button></p>';
+        echo '<table class="widefat striped"><thead><tr><td class="check-column"><input type="checkbox" onclick="document.querySelectorAll(\'.umndn-order-check\').forEach(c=>c.checked=this.checked)"></td><th>Order</th><th>Customer</th><th>Total</th><th>Status</th><th>Payment</th><th>ShipLogic</th><th>Date</th><th>Actions</th></tr></thead><tbody>';
         foreach ($orders as $o) {
             $ship_cell = esc_html($o->shiplogic_status ?? 'not_booked');
-            if ($o->payment_status === 'paid' && empty($o->shiplogic_shipment_id)) {
+            if ($view === 'active' && $o->payment_status === 'paid' && empty($o->shiplogic_shipment_id)) {
                 if (empty($o->shiplogic_payload)) {
-                    $rebuild_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_rebuild_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_rebuild_retry_shiplogic_' . (int) $o->id);
-                    $ship_cell .= '<br><a class="button button-small" href="' . esc_url($rebuild_url) . '">Rebuild &amp; retry</a>';
+                    $url = wp_nonce_url(admin_url('admin-post.php?action=umndn_rebuild_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_rebuild_retry_shiplogic_' . (int) $o->id);
+                    $ship_cell .= '<br><a class="button button-small" href="' . esc_url($url) . '">Rebuild &amp; retry</a>';
                 } else {
-                    $retry_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_retry_shiplogic_' . (int) $o->id);
-                    $ship_cell .= '<br><a class="button button-small" href="' . esc_url($retry_url) . '">Retry booking</a>';
-                }
-            }
-            if ($o->payment_status === 'paid' && !empty($o->shiplogic_shipment_id) && in_array($o->status, array('processing', 'packed'), true)) {
-                if ($o->status === 'processing') {
-                    $packed_url = wp_nonce_url(admin_url('admin-post.php?action=umndn_mark_packed&order_id=' . (int) $o->id), 'umndn_mark_packed_' . (int) $o->id);
-                    $ship_cell .= '<br><a class="button button-small" href="' . esc_url($packed_url) . '">Mark as packed</a>';
-                } else {
-                    $ship_cell .= '<br><small>Parcel packed — ready for collection</small>';
+                    $url = wp_nonce_url(admin_url('admin-post.php?action=umndn_retry_shiplogic&order_id=' . (int) $o->id), 'umndn_retry_shiplogic_' . (int) $o->id);
+                    $ship_cell .= '<br><a class="button button-small" href="' . esc_url($url) . '">Retry booking</a>';
                 }
             }
             if (!empty($o->shiplogic_error)) $ship_cell .= '<br><small>' . esc_html($o->shiplogic_error) . '</small>';
             if (!empty($o->shiplogic_tracking_reference)) $ship_cell .= '<br><small>' . esc_html($o->shiplogic_tracking_reference) . '</small>';
-            echo '<tr><td>' . esc_html($o->order_number) . '</td><td>' . esc_html($o->customer_name . ' — ' . $o->customer_email) . '</td><td>R' . esc_html(number_format((float) $o->total, 2)) . '</td><td>' . esc_html($o->status) . '</td><td>' . esc_html($o->payment_status) . '</td><td>' . $ship_cell . '</td><td>' . esc_html($o->created_at) . '</td></tr>';
+            echo '<tr><th class="check-column"><input class="umndn-order-check" type="checkbox" name="order_ids[]" value="' . (int) $o->id . '"></th><td>' . esc_html($o->order_number) . '</td><td>' . esc_html($o->customer_name . ' — ' . $o->customer_email) . '</td><td>R' . esc_html(number_format((float) $o->total, 2)) . '</td><td>' . esc_html($o->status) . '</td><td>' . esc_html($o->payment_status) . '</td><td>' . $ship_cell . '</td><td>' . esc_html($o->created_at) . '</td><td>';
+            if ($view === 'active') {
+                $url = wp_nonce_url(admin_url('admin-post.php?action=umndn_order_trash&order_id=' . (int) $o->id), 'umndn_order_trash_' . (int) $o->id);
+                echo '<a href="' . esc_url($url) . '" onclick="return confirm(\'Move this order to the trash?\')">Move to trash</a>';
+            } else {
+                $restore = wp_nonce_url(admin_url('admin-post.php?action=umndn_order_restore&order_id=' . (int) $o->id), 'umndn_order_restore_' . (int) $o->id);
+                $delete = wp_nonce_url(admin_url('admin-post.php?action=umndn_order_delete&order_id=' . (int) $o->id), 'umndn_order_delete_' . (int) $o->id);
+                echo '<a href="' . esc_url($restore) . '">Restore</a> | <a href="' . esc_url($delete) . '" style="color:#b32d2e" onclick="return confirm(\'Permanently delete this order? This cannot be undone.\')">Delete permanently</a>';
+            }
+            echo '</td></tr>';
         }
-        if (!$orders) echo '<tr><td colspan="7">No orders yet.</td></tr>';
-        echo '</tbody></table><p>Order status updates are available through the secured REST endpoint; an editable admin screen will be added in a later version.</p></div>';
+        if (!$orders) echo '<tr><td colspan="9">No orders in this view.</td></tr>';
+        echo '</tbody></table></form>';
+        if ($view === 'trash') echo '<p>Orders in the trash are hidden from customer accounts. Permanently deleting an order also deletes its line items; it does not cancel any shipment already booked with The Courier Guy.</p>';
+        echo '</div>';
     }
 
     public function google_oauth_routes() {
