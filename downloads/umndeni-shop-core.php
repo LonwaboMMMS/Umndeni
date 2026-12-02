@@ -671,8 +671,26 @@ final class Umndeni_Shop_Core {
 
     public function customer_orders() {
         global $wpdb;
+        if (!is_user_logged_in()) return new WP_Error('not_logged_in', 'Please log in to view your orders.', array('status' => 401));
         $t = $this->tables();
-        $rows = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE user_id = %d ORDER BY id DESC LIMIT 100", get_current_user_id()));
+        $user_id = get_current_user_id();
+        $user = wp_get_current_user();
+        $email = sanitize_email($user->user_email);
+        // Include older guest-checkout orders for this account's verified WordPress email.
+        // Claim only unassigned orders; never reassign an order belonging to another user.
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM {$t['orders']} WHERE user_id = %d OR (user_id IS NULL AND customer_email = %s) ORDER BY id DESC LIMIT 100",
+            $user_id,
+            $email
+        ));
+        if ($rows) {
+            foreach ($rows as $row) {
+                if (empty($row->user_id)) {
+                    $wpdb->update($t['orders'], array('user_id' => $user_id, 'updated_at' => current_time('mysql')), array('id' => (int) $row->id, 'user_id' => null));
+                    $row->user_id = $user_id;
+                }
+            }
+        }
         return rest_ensure_response(array_map(array($this, 'order_data'), $rows));
     }
 
