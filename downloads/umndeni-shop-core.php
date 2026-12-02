@@ -644,21 +644,21 @@ final class Umndeni_Shop_Core {
         $delivery_fee = (float) $selected_rate['total_price'];
         $delivery_address = $quote['address']['street_address'] . ', ' . $quote['address']['local_area'] . ', ' . $quote['address']['city'] . ', ' . $quote['address']['zone'] . ', ' . $quote['address']['code'] . ', South Africa';
         $delivery_method = $selected_rate['service_name'] . ' (' . $selected_rate['service_code'] . ')';
+        $user_id = is_user_logged_in() ? get_current_user_id() : null;
+        $access_token = wp_generate_password(48, false, false);
+        $t = $this->tables(); $now = current_time('mysql');
+        $number = 'UMN-' . gmdate('ymd') . '-' . strtoupper(wp_generate_password(6, false, false));
         $shiplogic_payload = array(
             'provider_slug' => $selected_rate['provider_slug'] ?? 'tcg',
             'service_level_code' => $selected_rate['service_code'],
             'collection_address' => $quote['collection'],
             'delivery_address' => $quote['address'],
-            'collection_contact' => array('name' => sanitize_text_field($settings['bobgo_collection_company'] ?? 'Umndeni'), 'email' => sanitize_email(get_option('admin_email'))),
+            'collection_contact' => array('name' => sanitize_text_field($quote['collection']['company'] ?? 'Umndeni'), 'email' => sanitize_email(get_option('admin_email'))),
             'delivery_contact' => array('name' => $name, 'email' => $email, 'mobile_number' => $this->input_text($request, 'phone', 40)),
             'parcels' => $quote['parcels'],
             'declared_value' => (int) round($subtotal),
-            'customer_reference' => 'UMNDENI-' . $number
+            'customer_reference' => $number
         );
-        $user_id = is_user_logged_in() ? get_current_user_id() : null;
-        $access_token = wp_generate_password(48, false, false);
-        $t = $this->tables(); $now = current_time('mysql');
-        $number = 'UMN-' . gmdate('ymd') . '-' . strtoupper(wp_generate_password(6, false, false));
         $wpdb->insert($t['orders'], array(
             'order_number' => $number, 'user_id' => $user_id, 'customer_name' => $name, 'customer_email' => $email,
             'customer_phone' => $this->input_text($request, 'phone', 40), 'business' => $this->input_text($request, 'business'),
@@ -948,6 +948,11 @@ final class Umndeni_Shop_Core {
         $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE id = %d", $order_id));
         if (!$order || $order->payment_status !== 'paid') return new WP_Error('not_paid', 'Only paid orders can be sent to ShipLogic.');
         if (!empty($order->shiplogic_shipment_id)) return true;
+        $claimed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$t['orders']} SET shiplogic_status = 'booking' WHERE id = %d AND payment_status = 'paid' AND shiplogic_shipment_id = '' AND shiplogic_status <> 'booking'",
+            $order_id
+        ));
+        if (!$claimed) return true;
         $settings = get_option(self::OPTION, array());
         $api_key = trim((string) ($settings['courier_guy_api_key'] ?? ''));
         $payload = json_decode((string) ($order->shiplogic_payload ?? ''), true);
