@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Umndeni Shop Core
  * Description: WordPress customer accounts, Google sign-in, customer profiles and persistent shop orders for the Umndeni static shop.
- * Version: 1.5.0
+ * Version: 1.6.0
  * Author: Reverb Daily Media
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 if (!defined('ABSPATH')) exit;
 
 final class Umndeni_Shop_Core {
-    const VERSION = '1.5.0';
+    const VERSION = '1.6.0';
     const REST_NS = 'umndeni/v1';
     const OPTION = 'umndn_shop_settings';
 
@@ -217,6 +217,10 @@ final class Umndeni_Shop_Core {
             'methods' => 'POST', 'callback' => array($this, 'admin_password_reset'),
             'permission_callback' => array($this, 'is_primary_shop_admin')
         ));
+        register_rest_route(self::REST_NS, '/admin/accounts/(?P<id>\\d+)', array(
+            'methods' => 'DELETE', 'callback' => array($this, 'admin_delete_account'),
+            'permission_callback' => array($this, 'is_primary_shop_admin')
+        ));
     }
 
     /**
@@ -264,6 +268,26 @@ final class Umndeni_Shop_Core {
         $out = array();
         foreach ($users as $user) $out[] = array('id' => (int) $user->ID, 'name' => $user->display_name, 'email' => $user->user_email, 'role' => implode(', ', $user->roles), 'status' => get_user_meta($user->ID, 'umndn_admin_access_status', true));
         return rest_ensure_response($out);
+    }
+
+    public function admin_delete_account($request) {
+        if (!$this->is_primary_shop_admin()) return new WP_Error('forbidden', 'Only the primary shop administrator can delete accounts.', array('status' => 403));
+        $user_id = absint($request['id']);
+        $user = get_userdata($user_id);
+        if (!$user) return new WP_Error('user_not_found', 'Account not found.', array('status' => 404));
+        if ($user_id === get_current_user_id() || in_array('administrator', (array) $user->roles, true) || in_array('umndn_shop_manager', (array) $user->roles, true)) {
+            return new WP_Error('account_protected', 'This administrator account is protected and cannot be deleted here.', array('status' => 403));
+        }
+        global $wpdb;
+        $t = $this->tables();
+        // Preserve order history and payment/shipping records, but detach it from the deleted login.
+        $wpdb->update($t['orders'], array('user_id' => null, 'updated_at' => current_time('mysql')), array('user_id' => $user_id));
+        $wpdb->delete($t['customers'], array('user_id' => $user_id), array('%d'));
+        $wpdb->delete($t['addresses'], array('user_id' => $user_id), array('%d'));
+        require_once ABSPATH . 'wp-admin/includes/user.php';
+        $deleted = wp_delete_user($user_id);
+        if (!$deleted) return new WP_Error('delete_failed', 'WordPress could not delete this account.', array('status' => 500));
+        return rest_ensure_response(array('success' => true, 'message' => 'Account permanently deleted. Existing orders were retained.'));
     }
 
     public function admin_access_requests() {
