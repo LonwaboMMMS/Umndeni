@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Umndeni Shop Core
  * Description: WordPress customer accounts, Google sign-in, customer profiles and persistent shop orders for the Umndeni static shop.
- * Version: 1.3.7
+ * Version: 1.3.8
  * Author: Reverb Daily Media
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 if (!defined('ABSPATH')) exit;
 
 final class Umndeni_Shop_Core {
-    const VERSION = '1.3.7';
+    const VERSION = '1.3.8';
     const REST_NS = 'umndeni/v1';
     const OPTION = 'umndn_shop_settings';
 
@@ -245,7 +245,9 @@ final class Umndeni_Shop_Core {
                 'customer_phone' => $order->customer_phone, 'delivery_address' => $order->delivery_address,
                 'delivery_method' => $order->delivery_method, 'tracking_number' => $order->tracking_number,
                 'tracking_url' => $order->tracking_url, 'shiplogic_status' => $order->shiplogic_status,
-                'shiplogic_shipment_id' => $order->shiplogic_shipment_id, 'total' => (float) $order->total,
+                'shiplogic_shipment_id' => $order->shiplogic_shipment_id,
+                'subtotal' => (float) $order->subtotal, 'delivery_fee' => (float) $order->delivery_fee,
+                'total' => (float) $order->total,
                 'status' => $order->status, 'payment_status' => $order->payment_status,
                 'created_at' => $order->created_at, 'items' => $items
             );
