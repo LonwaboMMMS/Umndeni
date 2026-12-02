@@ -144,7 +144,9 @@ final class Umndeni_Shop_Core {
             'methods' => 'POST', 'callback' => array($this, 'login_customer'),
             'permission_callback' => '__return_true'
         ));
-        register_rest_route(self::REST_NS, '/password-reset/request', array('methods' => 'POST', 'callback' => array($this, 'request_password_reset'), 'permission_callback' => '__return_true'));\n        register_rest_route(self::REST_NS, '/password-reset/verify', array('methods' => 'POST', 'callback' => array($this, 'verify_password_reset'), 'permission_callback' => '__return_true'));\n        register_rest_route(self::REST_NS, '/logout', array(
+        register_rest_route(self::REST_NS, '/password-reset/request', array('methods' => 'POST', 'callback' => array($this, 'request_password_reset'), 'permission_callback' => '__return_true'));
+        register_rest_route(self::REST_NS, '/password-reset/verify', array('methods' => 'POST', 'callback' => array($this, 'verify_password_reset'), 'permission_callback' => '__return_true'));
+        register_rest_route(self::REST_NS, '/logout', array(
             'methods' => 'POST', 'callback' => array($this, 'logout_customer'),
             'permission_callback' => 'is_user_logged_in'
         ));
@@ -839,8 +841,6 @@ final class Umndeni_Shop_Core {
         echo '<tr><th>ShipLogic API Key</th><td><input type="password" autocomplete="new-password" class="regular-text" name="' . esc_attr(self::OPTION) . '[courier_guy_api_key]" value="" placeholder="Leave blank to keep saved API key"></td></tr>';
         echo '<tr><th>Provider / Account Code</th><td><input type="text" class="regular-text" name="' . esc_attr(self::OPTION) . '[courier_guy_provider_id]" value="' . esc_attr($settings['courier_guy_provider_id'] ?? 'LON001') . '" placeholder="e.g. LON001"><p class="description">Change this when The Courier Guy gives you your live account code.</p></td></tr>';
         echo '<tr><th>Environment</th><td><select name="' . esc_attr(self::OPTION) . '[courier_guy_environment]"><option value="sandbox" ' . selected(($settings['courier_guy_environment'] ?? 'sandbox'), 'sandbox', false) . '>Sandbox / Testing</option><option value="live" ' . selected(($settings['courier_guy_environment'] ?? 'sandbox'), 'live', false) . '>Live / Production</option></select></td></tr>';
-        echo '<tr><th>Collection company</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_company]" value="' . esc_attr($settings['bobgo_collection_company'] ?? '') . '"></td></tr>';
-        foreach (array('street' => 'Collection street address', 'area' => 'Collection suburb / area', 'city' => 'Collection city', 'zone' => 'Collection province', 'code' => 'Collection postal code') as $key => $label) echo '<tr><th>' . esc_html($label) . '</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_' . esc_attr($key) . ']" value="' . esc_attr($settings['bobgo_collection_' . $key] ?? '') . '"></td></tr>';
         echo '<tr><th>Collection company</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_company]" value="' . esc_attr($settings['bobgo_collection_company'] ?? '') . '"></td></tr>';
         foreach (array('street' => 'Collection street address', 'area' => 'Collection suburb / area', 'city' => 'Collection city', 'zone' => 'Collection province', 'code' => 'Collection postal code') as $key => $label) echo '<tr><th>' . esc_html($label) . '</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_' . esc_attr($key) . ']" value="' . esc_attr($settings['bobgo_collection_' . $key] ?? '') . '"></td></tr>';
         echo '</table><h3>Parcel measurements (per package)</h3><p>Enter dimensions in centimetres and packed weight in kilograms after measuring each box.</p><table class="form-table">';
