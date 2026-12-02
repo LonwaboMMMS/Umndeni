@@ -31,6 +31,9 @@ final class Umndeni_Shop_Core {
         add_action('admin_post_umndn_retry_shiplogic', array($this, 'admin_retry_shiplogic'));
         add_action('admin_post_umndn_mark_packed', array($this, 'admin_mark_packed'));
         add_action('admin_post_umndn_rebuild_retry_shiplogic', array($this, 'admin_rebuild_retry_shiplogic'));
+        add_action('admin_post_umndn_approve_shop_user', array($this, 'admin_approve_shop_user'));
+        add_action('admin_post_umndn_send_password_reset', array($this, 'admin_send_password_reset'));
+        add_action('init', array($this, 'ensure_shop_manager_role'), 1);
         add_action('init', array($this, 'google_oauth_routes'));
         add_action('rest_api_init', array($this, 'register_payfast_routes'));
         add_action('rest_api_init', array($this, 'register_bobgo_routes'));
@@ -185,9 +188,21 @@ final class Umndeni_Shop_Core {
             'methods' => 'GET', 'callback' => array($this, 'get_order'),
             'permission_callback' => '__return_true'
         ));
-        register_rest_route(self::REST_NS, '/admin/orders/(?P<id>\d+)', array(
+        register_rest_route(self::REST_NS, '/admin/orders/(?P<id>\\d+)', array(
             'methods' => 'POST', 'callback' => array($this, 'admin_update_order'),
-            'permission_callback' => function() { return current_user_can('manage_woocommerce') || current_user_can('manage_options'); }
+            'permission_callback' => array($this, 'can_manage_shop')
+        ));
+        register_rest_route(self::REST_NS, '/admin/access-requests', array(
+            'methods' => 'GET', 'callback' => array($this, 'admin_access_requests'),
+            'permission_callback' => array($this, 'can_manage_shop')
+        ));
+        register_rest_route(self::REST_NS, '/admin/access-requests/(?P<id>\\d+)/approve', array(
+            'methods' => 'POST', 'callback' => array($this, 'admin_approve_access_request'),
+            'permission_callback' => array($this, 'is_primary_shop_admin')
+        ));
+        register_rest_route(self::REST_NS, '/admin/password-reset', array(
+            'methods' => 'POST', 'callback' => array($this, 'admin_password_reset'),
+            'permission_callback' => array($this, 'is_primary_shop_admin')
         ));
     }
 
@@ -197,6 +212,78 @@ final class Umndeni_Shop_Core {
      * The config callback validates the signed login cookie itself and then
      * issues a fresh REST nonce for subsequent authenticated requests.
      */
+    public function ensure_shop_manager_role() {
+        if (!get_role('umndn_shop_manager')) add_role('umndn_shop_manager', 'Umndeni Shop Manager', array('read' => true, 'umndn_manage_shop' => true));
+    }
+    public function can_manage_shop() {
+        return is_user_logged_in() && (current_user_can('manage_options') || current_user_can('manage_woocommerce') || current_user_can('umndn_manage_shop'));
+    }
+    public function is_primary_shop_admin() {
+        if (!is_user_logged_in() || !current_user_can('manage_options')) return false;
+        $user = wp_get_current_user();
+        return strtolower($user->user_email) === 'lonwabommms@gmail.com';
+    }
+    public function admin_access_requests() {
+        $users = get_users(array('meta_key' => 'umndn_admin_access_status', 'meta_value' => 'pending', 'number' => 100));
+        $out = array();
+        foreach ($users as $user) $out[] = array('id' => (int) $user->ID, 'name' => $user->display_name, 'email' => $user->user_email, 'registered' => $user->user_registered);
+        return rest_ensure_response($out);
+    }
+    public function admin_approve_access_request($request) {
+        $user = get_userdata(absint($request['id']));
+        if (!$user || strtolower($user->user_email) !== 'zinhles@umndenihealth.com' || get_user_meta($user->ID, 'umndn_admin_access_status', true) !== 'pending') return new WP_Error('not_eligible', 'This account is not an eligible pending shop-admin request.', array('status' => 404));
+        $user->set_role('umndn_shop_manager');
+        update_user_meta($user->ID, 'umndn_admin_access_status', 'approved');
+        update_user_meta($user->ID, 'umndn_admin_access_approved_by', get_current_user_id());
+        update_user_meta($user->ID, 'umndn_admin_access_approved_at', current_time('mysql'));
+        return rest_ensure_response(array('success' => true, 'message' => 'Shop admin access approved.'));
+    }
+    public function admin_password_reset($request) {
+        $user = get_userdata(absint($request->get_param('user_id')));
+        if (!$user) return new WP_Error('user_not_found', 'Account not found.', array('status' => 404));
+        $result = retrieve_password($user->user_login);
+        if (is_wp_error($result)) return new WP_Error('reset_email_failed', $result->get_error_message(), array('status' => 500));
+        return rest_ensure_response(array('success' => true, 'message' => 'Password reset link sent to ' . $user->user_email . '.'));
+    }
+    public function admin_approve_shop_user() {
+        if (!$this->is_primary_shop_admin()) wp_die('You are not allowed to do this.');
+        $user_id = absint($_POST['user_id'] ?? 0); check_admin_referer('umndn_approve_shop_user_' . $user_id);
+        $user = get_userdata($user_id);
+        if ($user && strtolower($user->user_email) === 'zinhles@umndenihealth.com' && get_user_meta($user_id, 'umndn_admin_access_status', true) === 'pending') {
+            $user->set_role('umndn_shop_manager'); update_user_meta($user_id, 'umndn_admin_access_status', 'approved');
+            update_user_meta($user_id, 'umndn_admin_access_approved_by', get_current_user_id()); update_user_meta($user_id, 'umndn_admin_access_approved_at', current_time('mysql'));
+        }
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-access&approved=1')); exit;
+    }
+    public function admin_send_password_reset() {
+        if (!$this->is_primary_shop_admin()) wp_die('You are not allowed to do this.');
+        $user_id = absint($_POST['user_id'] ?? 0); check_admin_referer('umndn_send_password_reset_' . $user_id);
+        $user = get_userdata($user_id); $status = 'failed';
+        if ($user && !is_wp_error(retrieve_password($user->user_login))) $status = 'sent';
+        wp_safe_redirect(admin_url('admin.php?page=umndeni-access&reset=' . $status)); exit;
+    }
+    public function access_management_page() {
+        if (!$this->is_primary_shop_admin()) return;
+        $pending = get_users(array('meta_key' => 'umndn_admin_access_status', 'meta_value' => 'pending', 'number' => 100));
+        $users = get_users(array('orderby' => 'display_name', 'order' => 'ASC', 'number' => 200));
+        echo '<div class="wrap"><h1>Umndeni Access Management</h1>';
+        if (isset($_GET['approved'])) echo '<div class="notice notice-success"><p>Access request approved.</p></div>';
+        if (isset($_GET['reset'])) echo '<div class="notice notice-' . ($_GET['reset'] === 'sent' ? 'success' : 'error') . '"><p>' . ($_GET['reset'] === 'sent' ? 'Password reset email sent.' : 'Could not send the password reset email.') . '</p></div>';
+        echo '<h2>Pending shop-admin requests</h2>';
+        if (!$pending) echo '<p>No pending requests.</p>';
+        foreach ($pending as $user) {
+            echo '<div class="card" style="max-width:650px;padding:16px;margin:12px 0"><strong>' . esc_html($user->display_name) . '</strong><br>' . esc_html($user->user_email) . '<p>Registered: ' . esc_html($user->user_registered) . '</p><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="umndn_approve_shop_user"><input type="hidden" name="user_id" value="' . (int) $user->ID . '">';
+            wp_nonce_field('umndn_approve_shop_user_' . (int) $user->ID); echo '<button class="button button-primary">Approve shop admin</button></form></div>';
+        }
+        echo '<hr><h2>Send a password reset link</h2><p>Choose an account; WordPress emails its standard one-time reset link to that account.</p><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="umndn_send_password_reset"><select name="user_id" required><option value="">Choose an account</option>';
+        foreach ($users as $user) echo '<option value="' . (int) $user->ID . '">' . esc_html($user->display_name . ' — ' . $user->user_email) . '</option>';
+        echo '</select> ';
+        echo '<button class="button button-secondary">Send reset link</button>';
+        // The nonce is bound to the selected user ID by a small inline submit handler.
+        echo '<input type="hidden" name="_wpnonce" value=""><script>document.currentScript.previousElementSibling.previousElementSibling.addEventListener("submit",function(e){var id=this.querySelector("[name=user_id]").value;var n=this.querySelector("[name=_wpnonce]");n.value="";});</script>';
+        echo '</form></div>';
+    }
+
     public function allow_public_account_routes_without_nonce($result) {
         if (is_wp_error($result) && $result->get_error_code() === 'rest_cookie_invalid_nonce') {
             $route = rest_get_server()->get_current_route();
@@ -263,6 +350,7 @@ final class Umndeni_Shop_Core {
         ));
         if (is_wp_error($user_id)) return $user_id;
 
+        if (strtolower($email) === 'zinhles@umndenihealth.com') update_user_meta($user_id, 'umndn_admin_access_status', 'pending');
         $this->save_customer_row($user_id, $phone, $business);
         wp_set_current_user($user_id);
         wp_set_auth_cookie($user_id, true, is_ssl());
@@ -1000,7 +1088,7 @@ final class Umndeni_Shop_Core {
      * order items, delivery address, customer details and current parcel settings.
      */
     public function admin_rebuild_retry_shiplogic() {
-        if (!current_user_can('manage_options')) wp_die('You are not allowed to do this.');
+        if (!$this->can_manage_shop()) wp_die('You are not allowed to do this.');
         $order_id = absint($_GET['order_id'] ?? 0);
         check_admin_referer('umndn_rebuild_retry_shiplogic_' . $order_id);
         global $wpdb;
@@ -1089,7 +1177,7 @@ final class Umndeni_Shop_Core {
     }
 
     public function admin_mark_packed() {
-        if (!current_user_can('manage_options')) wp_die('You are not allowed to do this.');
+        if (!$this->can_manage_shop()) wp_die('You are not allowed to do this.');
         $order_id = absint($_GET['order_id'] ?? 0);
         check_admin_referer('umndn_mark_packed_' . $order_id);
         global $wpdb;
@@ -1103,7 +1191,7 @@ final class Umndeni_Shop_Core {
     }
 
     public function admin_retry_shiplogic() {
-        if (!current_user_can('manage_options')) wp_die('You are not allowed to do this.');
+        if (!$this->can_manage_shop()) wp_die('You are not allowed to do this.');
         $order_id = absint($_GET['order_id'] ?? 0);
         check_admin_referer('umndn_retry_shiplogic_' . $order_id);
         $this->create_shiplogic_shipment($order_id);
@@ -1147,7 +1235,8 @@ final class Umndeni_Shop_Core {
 
     public function admin_menu() {
         add_options_page('Umndeni Shop', 'Umndeni Shop', 'manage_options', 'umndeni-shop', array($this, 'settings_page'));
-        add_menu_page('Umndeni Orders', 'Umndeni Orders', 'manage_options', 'umndeni-orders', array($this, 'orders_page'), 'dashicons-store',  56);
+        add_menu_page('Umndeni Orders', 'Umndeni Orders', 'umndn_manage_shop', 'umndeni-orders', array($this, 'orders_page'), 'dashicons-store', 56);
+        add_submenu_page('umndeni-orders', 'Access Management', 'Access Management', 'manage_options', 'umndeni-access', array($this, 'access_management_page'));
     }
 
     public function settings_page() {
