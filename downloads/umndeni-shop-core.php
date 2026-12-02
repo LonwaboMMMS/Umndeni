@@ -350,6 +350,7 @@ final class Umndeni_Shop_Core {
         return rest_ensure_response(array(
             'logged_in' => is_user_logged_in(),
             'nonce' => is_user_logged_in() ? wp_create_nonce('wp_rest') : '',
+            'current_user' => is_user_logged_in() ? array('id' => get_current_user_id(), 'email' => wp_get_current_user()->user_email, 'name' => wp_get_current_user()->display_name) : null,
             'google_enabled' => !empty($settings['google_client_id']) && !empty($settings['google_client_secret']),
             'google_start_url' => home_url('/?umndn_google_start=1'),
             'currency' => 'ZAR'
