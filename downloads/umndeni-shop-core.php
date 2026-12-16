@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Umndeni Shop Core
  * Description: WordPress customer accounts, Google sign-in, customer profiles and persistent shop orders for the Umndeni static shop.
- * Version: 1.7.0
+ * Version: 1.8.0
  * Author: Reverb Daily Media
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 if (!defined('ABSPATH')) exit;
 
 final class Umndeni_Shop_Core {
-    const VERSION = '1.7.0';
+    const VERSION = '1.8.0';
     const REST_NS = 'umndeni/v1';
     const OPTION = 'umndn_shop_settings';
 
@@ -88,6 +88,7 @@ final class Umndeni_Shop_Core {
             shiplogic_tracking_reference varchar(100) NOT NULL DEFAULT '',
             shiplogic_label_url text NULL,
             shiplogic_status varchar(30) NOT NULL DEFAULT 'not_booked',
+            shiplogic_tracking_history longtext NULL,
             shiplogic_error text NULL,
             trashed_at datetime NULL,
             subtotal decimal(12,2) NOT NULL DEFAULT 0.00,
@@ -149,6 +150,7 @@ final class Umndeni_Shop_Core {
     }
 
     public function register_routes() {
+        register_rest_route(self::REST_NS, '/shipping/webhook', array('methods' => 'POST', 'callback' => array($this, 'shiplogic_tracking_webhook'), 'permission_callback' => '__return_true'));
         register_rest_route(self::REST_NS, '/config', array(
             'methods' => 'GET', 'callback' => array($this, 'config'),
             'permission_callback' => '__return_true'
@@ -254,6 +256,7 @@ final class Umndeni_Shop_Core {
                 'customer_phone' => $order->customer_phone, 'delivery_address' => $order->delivery_address,
                 'delivery_method' => $order->delivery_method, 'tracking_number' => $order->tracking_number,
                 'tracking_url' => $order->tracking_url, 'shiplogic_status' => $order->shiplogic_status,
+                'shiplogic_tracking_history' => json_decode((string) ($order->shiplogic_tracking_history ?? ''), true) ?: array(),
                 'shiplogic_shipment_id' => $order->shiplogic_shipment_id,
                 'subtotal' => (float) $order->subtotal, 'delivery_fee' => (float) $order->delivery_fee,
                 'total' => (float) $order->total,
@@ -616,6 +619,67 @@ final class Umndeni_Shop_Core {
         );
     }
 
+    private function get_shiplogic_webhook_secret() {
+        $settings = get_option(self::OPTION, array());
+        $secret = (string) ($settings['shiplogic_webhook_secret'] ?? '');
+        if ($secret === '') {
+            $secret = wp_generate_password(64, false, false);
+            $settings['shiplogic_webhook_secret'] = $secret;
+            update_option(self::OPTION, $settings);
+        }
+        return $secret;
+    }
+
+    public function shiplogic_tracking_webhook($request) {
+        global $wpdb;
+        $expected = $this->get_shiplogic_webhook_secret();
+        $provided = (string) $request->get_param('token');
+        if ($expected === '' || $provided === '' || !hash_equals($expected, $provided)) {
+            return new WP_Error('webhook_forbidden', 'Invalid webhook token.', array('status' => 403));
+        }
+        $payload = $request->get_json_params();
+        if (!is_array($payload)) return new WP_Error('invalid_webhook', 'Invalid tracking notification.', array('status' => 400));
+        if (isset($payload['shipment_id']) || isset($payload['id'])) $payload = array($payload);
+        $t = $this->tables();
+        $processed = 0;
+        foreach ($payload as $event) {
+            if (!is_array($event)) continue;
+            $shipment_id = sanitize_text_field((string) ($event['shipment_id'] ?? $event['id'] ?? ''));
+            $tracking = sanitize_text_field((string) ($event['custom_tracking_reference'] ?? $event['short_tracking_reference'] ?? $event['tracking_reference'] ?? ''));
+            if ($shipment_id === '' && $tracking === '') continue;
+            $order = null;
+            if ($shipment_id !== '') $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE shiplogic_shipment_id = %s LIMIT 1", $shipment_id));
+            if (!$order && $tracking !== '') $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE shiplogic_tracking_reference = %s OR tracking_number = %s ORDER BY id DESC LIMIT 1", $tracking, $tracking));
+            if (!$order) continue;
+            $raw_status = sanitize_key((string) ($event['status'] ?? ''));
+            if ($raw_status === '') continue;
+            $normal_status = str_replace('_', '-', $raw_status);
+            $order_status = null;
+            $error = '';
+            if (in_array($normal_status, array('delivered', 'delivery-complete', 'completed'), true) || !empty($event['shipment_delivered_date'])) {
+                $order_status = 'completed';
+            } elseif (in_array($normal_status, array('collected', 'collection-complete', 'picked-up', 'in-transit', 'out-for-delivery', 'at-destination-hub', 'at-origin-hub'), true)) {
+                if ($order->payment_status === 'paid') $order_status = 'shipped';
+            } elseif (strpos($normal_status, 'failed') !== false || strpos($normal_status, 'exception') !== false || strpos($normal_status, 'returned') !== false || strpos($normal_status, 'cancelled') !== false) {
+                $error = 'Courier tracking update: ' . $normal_status;
+            }
+            $history = json_decode((string) ($order->shiplogic_tracking_history ?? ''), true);
+            if (!is_array($history)) $history = array();
+            $last = end($history);
+            $event_time = sanitize_text_field((string) ($event['shipment_time_modified'] ?? $event['shipment_delivered_date'] ?? current_time('mysql', true)));
+            if (!is_array($last) || ($last['status'] ?? '') !== $normal_status || ($last['time'] ?? '') !== $event_time) {
+                $history[] = array('status' => $normal_status, 'time' => $event_time, 'shipment_id' => $shipment_id, 'tracking_reference' => $tracking, 'delivered_date' => sanitize_text_field((string) ($event['shipment_delivered_date'] ?? '')));
+                if (count($history) > 50) $history = array_slice($history, -50);
+            }
+            $updates = array('shiplogic_status' => substr($normal_status, 0, 30), 'shiplogic_tracking_history' => wp_json_encode($history), 'updated_at' => current_time('mysql'));
+            if ($order_status !== null && $order->payment_status === 'paid') $updates['status'] = $order_status;
+            if ($error !== '') $updates['shiplogic_error'] = $error;
+            $wpdb->update($t['orders'], $updates, array('id' => (int) $order->id));
+            $processed++;
+        }
+        return rest_ensure_response(array('success' => true, 'processed' => $processed));
+    }
+
     public function bobgo_quote($request) {
         $settings = get_option(self::OPTION, array());
         $api_key = trim((string) ($settings['courier_guy_api_key'] ?? ''));
@@ -850,6 +914,7 @@ final class Umndeni_Shop_Core {
             'delivery_address' => $order->delivery_address, 'delivery_method' => $order->delivery_method,
             'tracking_number' => $order->tracking_number ?? '', 'tracking_url' => $order->tracking_url ?? '',
             'shiplogic_status' => $order->shiplogic_status ?? 'not_booked',
+            'shiplogic_tracking_history' => json_decode((string) ($order->shiplogic_tracking_history ?? ''), true) ?: array(),
             'shiplogic_tracking_reference' => $order->shiplogic_tracking_reference ?? '',
             'shiplogic_label_url' => $order->shiplogic_label_url ?? '',
             'shiplogic_error' => $order->shiplogic_error ?? '',
@@ -1293,6 +1358,7 @@ final class Umndeni_Shop_Core {
             'courier_guy_api_key' => !empty($input['courier_guy_api_key']) ? sanitize_text_field($input['courier_guy_api_key']) : (get_option(self::OPTION, array())['courier_guy_api_key'] ?? ''),
             'courier_guy_provider_id' => sanitize_text_field($input['courier_guy_provider_id'] ?? 'LON001'),
             'courier_guy_environment' => (isset($input['courier_guy_environment']) && $input['courier_guy_environment'] === 'live') ? 'live' : 'sandbox',
+            'shiplogic_webhook_secret' => (get_option(self::OPTION, array())['shiplogic_webhook_secret'] ?? '') ?: wp_generate_password(64, false, false),
             'bobgo_api_key' => !empty($input['bobgo_api_key']) ? sanitize_text_field($input['bobgo_api_key']) : (get_option(self::OPTION, array())['bobgo_api_key'] ?? ''),
             'bobgo_sandbox' => !empty($input['bobgo_sandbox']) ? 1 : 0,
             'bobgo_collection_company' => sanitize_text_field($input['bobgo_collection_company'] ?? ''),
@@ -1347,7 +1413,9 @@ final class Umndeni_Shop_Core {
         echo '<tr><th>Collection telephone number</th><td><input type="tel" class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_phone]" value="' . esc_attr($settings['bobgo_collection_phone'] ?? '') . '" placeholder="e.g. 082 123 4567"><p class="description">The number The Courier Guy can call about collecting your parcels.</p></td></tr>';
         echo '<tr><th>Collection / shipping instructions</th><td><textarea class="large-text" rows="3" name="' . esc_attr(self::OPTION) . '[bobgo_collection_instructions]">' . esc_textarea($settings['bobgo_collection_instructions'] ?? '') . '</textarea><p class="description">Optional instructions for the courier at the collection address.</p></td></tr>';
         foreach (array('street' => 'Collection street address', 'area' => 'Collection suburb / area', 'city' => 'Collection city', 'zone' => 'Collection province', 'code' => 'Collection postal code') as $key => $label) echo '<tr><th>' . esc_html($label) . '</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_' . esc_attr($key) . ']" value="' . esc_attr($settings['bobgo_collection_' . $key] ?? '') . '"></td></tr>';
-        echo '</table><h3>Parcel measurements (per package)</h3><p>Enter dimensions in centimetres and packed weight in kilograms after measuring each box.</p><table class="form-table">';
+        $webhook_secret = $this->get_shiplogic_webhook_secret();
+        $webhook_url = add_query_arg('token', $webhook_secret, rest_url(self::REST_NS . '/shipping/webhook'));
+        echo '</table><h3>Tracking webhook</h3><p>Copy this URL into The Courier Guy portal under Settings → Webhook subscriptions. Select the <strong>Tracking event</strong> topic and enable the subscription. Keep this URL private; its token authorises incoming tracking updates.</p><p><strong>Webhook URL:</strong><br><code style="user-select:all;word-break:break-all">' . esc_html($webhook_url) . '</code></p><h3>Parcel measurements (per package)</h3><p>Enter dimensions in centimetres and packed weight in kilograms after measuring each box.</p><table class="form-table">';
         foreach (array('100g' => '80 units × 125ml package', '125ml24' => '24 units × 125ml package', '250g' => '48 units × 250ml package') as $size => $label) {
             echo '<tr><th>' . esc_html($label) . '</th><td>';
             foreach (array('length' => 'Length (cm)', 'width' => 'Width (cm)', 'height' => 'Height (cm)', 'weight' => 'Weight (kg)') as $field => $field_label) echo '<label style="display:inline-block;margin:0 12px 8px 0">' . esc_html($field_label) . '<br><input type="number" min="0" step="0.01" style="width:110px" name="' . esc_attr(self::OPTION) . '[bobgo_' . esc_attr($size) . '_' . esc_attr($field) . ']" value="' . esc_attr($settings['bobgo_' . $size . '_' . $field] ?? '') . '"></label>';
@@ -1451,6 +1519,8 @@ final class Umndeni_Shop_Core {
             }
             if (!empty($o->shiplogic_error)) $ship_cell .= '<br><small>' . esc_html($o->shiplogic_error) . '</small>';
             if (!empty($o->shiplogic_tracking_reference)) $ship_cell .= '<br><small>' . esc_html($o->shiplogic_tracking_reference) . '</small>';
+            $tracking_history = json_decode((string) ($o->shiplogic_tracking_history ?? ''), true);
+            if (is_array($tracking_history) && $tracking_history) { $latest_event = end($tracking_history); if (is_array($latest_event)) $ship_cell .= '<br><small>Last update: ' . esc_html(str_replace('-', ' ', $latest_event['status'] ?? '')) . ' — ' . esc_html($latest_event['time'] ?? '') . '</small>'; }
             echo '<tr><th class="check-column"><input class="umndn-order-check" type="checkbox" name="order_ids[]" value="' . (int) $o->id . '"></th><td>' . esc_html($o->order_number) . '</td><td>' . esc_html($o->customer_name . ' — ' . $o->customer_email) . '</td><td>R' . esc_html(number_format((float) $o->total, 2)) . '</td><td>' . esc_html($o->status) . '</td><td>' . esc_html($o->payment_status) . '</td><td>' . $ship_cell . '</td><td>' . esc_html($o->created_at) . '</td><td>';
             if ($view === 'active') {
                 $url = wp_nonce_url(admin_url('admin-post.php?action=umndn_order_trash&order_id=' . (int) $o->id), 'umndn_order_trash_' . (int) $o->id);
