@@ -931,11 +931,11 @@ final class Umndeni_Shop_Core {
         $user_id = get_current_user_id();
         $user = wp_get_current_user();
         $email = sanitize_email($user->user_email);
-        // Include older guest-checkout orders for this account's WordPress email.
-        // Some existing installations may store an unassigned user_id as 0 rather than NULL.
-        // Only claim unassigned rows; never expose or reassign another customer's order.
+        // Match orders by account ID OR exact account email. Checkout can run without
+        // the WordPress login cookie, and older orders may have been saved with a
+        // stale/non-matching user_id. The email is the verified checkout identity.
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM {$t['orders']} WHERE trashed_at IS NULL AND (user_id = %d OR ((user_id IS NULL OR user_id = 0) AND LOWER(customer_email) = LOWER(%s))) ORDER BY id DESC LIMIT 100",
+            "SELECT * FROM {$t['orders']} WHERE trashed_at IS NULL AND (user_id = %d OR LOWER(TRIM(customer_email)) = LOWER(%s)) ORDER BY id DESC LIMIT 100",
             $user_id,
             $email
         ));
@@ -960,8 +960,12 @@ final class Umndeni_Shop_Core {
         $t = $this->tables();
         $order = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['orders']} WHERE id = %d", absint($request['id'])));
         if (!$order) return new WP_Error('not_found', 'Order not found.', array('status' => 404));
-        if (!current_user_can('manage_options') && (!is_user_logged_in() || (int) $order->user_id !== get_current_user_id())) {
-            return new WP_Error('forbidden', 'You are not allowed to view this order.', array('status' => 403));
+        if (!current_user_can('manage_options')) {
+            if (!is_user_logged_in()) return new WP_Error('forbidden', 'You are not allowed to view this order.', array('status' => 403));
+            $user = wp_get_current_user();
+            $owns_by_id = (int) $order->user_id === get_current_user_id();
+            $owns_by_email = strtolower(trim((string) $order->customer_email)) === strtolower(trim((string) $user->user_email));
+            if (!$owns_by_id && !$owns_by_email) return new WP_Error('forbidden', 'You are not allowed to view this order.', array('status' => 403));
         }
         return rest_ensure_response($this->order_data($order));
     }
