@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Umndeni Shop Core
  * Description: WordPress customer accounts, Google sign-in, customer profiles and persistent shop orders for the Umndeni static shop.
- * Version: 1.6.0
+ * Version: 1.7.0
  * Author: Reverb Daily Media
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 if (!defined('ABSPATH')) exit;
 
 final class Umndeni_Shop_Core {
-    const VERSION = '1.6.0';
+    const VERSION = '1.7.0';
     const REST_NS = 'umndeni/v1';
     const OPTION = 'umndn_shop_settings';
 
@@ -590,8 +590,9 @@ final class Umndeni_Shop_Core {
 
     private function catalog() {
         return array(
-            'umndeni-petroleum-jelly-100g' => array('name' => 'Umndeni Petroleum Jelly', 'variant' => '80 units × 100g', 'price' => 1800.00),
-            'umndeni-petroleum-jelly-250g' => array('name' => 'Umndeni Petroleum Jelly', 'variant' => '48 units × 250g', 'price' => 1920.00)
+            'umndeni-petroleum-jelly-125ml-80' => array('name' => 'Umndeni Petroleum Jelly', 'variant' => '80 units × 125ml', 'price' => 1800.00, 'parcel_key' => '125ml80'),
+            'umndeni-petroleum-jelly-125ml-24' => array('name' => 'Umndeni Petroleum Jelly', 'variant' => '24 units × 125ml', 'price' => 540.00, 'parcel_key' => '125ml24'),
+            'umndeni-petroleum-jelly-250ml-48' => array('name' => 'Umndeni Petroleum Jelly', 'variant' => '48 units × 250ml', 'price' => 1920.00, 'parcel_key' => '250ml48')
         );
     }
 
@@ -636,13 +637,18 @@ final class Umndeni_Shop_Core {
 
         foreach ($items as $item) {
             $pid = isset($item['product_id']) ? sanitize_key($item['product_id']) : '';
+            // Accept legacy cart identifiers during the product-name transition.
+            if ($pid === 'umndeni-petroleum-jelly-100g') $pid = 'umndeni-petroleum-jelly-125ml-80';
+            if ($pid === 'umndeni-petroleum-jelly-250g') $pid = 'umndeni-petroleum-jelly-250ml-48';
             $qty = isset($item['quantity']) ? absint($item['quantity']) : 0;
             if (!isset($catalog[$pid]) || $qty < 1 || $qty > 100) {
                 return new WP_Error('invalid_item', 'One or more order items are invalid.', array('status' => 400));
             }
 
             $p = $catalog[$pid];
-            $prefix = $pid === 'umndeni-petroleum-jelly-100g' ? 'bobgo_100g_' : 'bobgo_250g_';
+            $parcel_key = $p['parcel_key'];
+            // Retain existing saved dimensions for the two renamed package sizes.
+            $prefix = array('125ml80' => 'bobgo_100g_', '125ml24' => 'bobgo_125ml24_', '250ml48' => 'bobgo_250g_')[$parcel_key];
             $length = (float) ($settings[$prefix . 'length'] ?? 0);
             $width = (float) ($settings[$prefix . 'width'] ?? 0);
             $height = (float) ($settings[$prefix . 'height'] ?? 0);
@@ -1303,6 +1309,10 @@ final class Umndeni_Shop_Core {
             'bobgo_100g_width' => max(0, (float) ($input['bobgo_100g_width'] ?? 0)),
             'bobgo_100g_height' => max(0, (float) ($input['bobgo_100g_height'] ?? 0)),
             'bobgo_100g_weight' => max(0, (float) ($input['bobgo_100g_weight'] ?? 0)),
+            'bobgo_125ml24_length' => max(0, (float) ($input['bobgo_125ml24_length'] ?? 0)),
+            'bobgo_125ml24_width' => max(0, (float) ($input['bobgo_125ml24_width'] ?? 0)),
+            'bobgo_125ml24_height' => max(0, (float) ($input['bobgo_125ml24_height'] ?? 0)),
+            'bobgo_125ml24_weight' => max(0, (float) ($input['bobgo_125ml24_weight'] ?? 0)),
             'bobgo_250g_length' => max(0, (float) ($input['bobgo_250g_length'] ?? 0)),
             'bobgo_250g_width' => max(0, (float) ($input['bobgo_250g_width'] ?? 0)),
             'bobgo_250g_height' => max(0, (float) ($input['bobgo_250g_height'] ?? 0)),
@@ -1338,7 +1348,7 @@ final class Umndeni_Shop_Core {
         echo '<tr><th>Collection / shipping instructions</th><td><textarea class="large-text" rows="3" name="' . esc_attr(self::OPTION) . '[bobgo_collection_instructions]">' . esc_textarea($settings['bobgo_collection_instructions'] ?? '') . '</textarea><p class="description">Optional instructions for the courier at the collection address.</p></td></tr>';
         foreach (array('street' => 'Collection street address', 'area' => 'Collection suburb / area', 'city' => 'Collection city', 'zone' => 'Collection province', 'code' => 'Collection postal code') as $key => $label) echo '<tr><th>' . esc_html($label) . '</th><td><input class="regular-text" name="' . esc_attr(self::OPTION) . '[bobgo_collection_' . esc_attr($key) . ']" value="' . esc_attr($settings['bobgo_collection_' . $key] ?? '') . '"></td></tr>';
         echo '</table><h3>Parcel measurements (per package)</h3><p>Enter dimensions in centimetres and packed weight in kilograms after measuring each box.</p><table class="form-table">';
-        foreach (array('100g' => '80 units × 100g package', '250g' => '48 units × 250g package') as $size => $label) {
+        foreach (array('100g' => '80 units × 125ml package', '125ml24' => '24 units × 125ml package', '250g' => '48 units × 250ml package') as $size => $label) {
             echo '<tr><th>' . esc_html($label) . '</th><td>';
             foreach (array('length' => 'Length (cm)', 'width' => 'Width (cm)', 'height' => 'Height (cm)', 'weight' => 'Weight (kg)') as $field => $field_label) echo '<label style="display:inline-block;margin:0 12px 8px 0">' . esc_html($field_label) . '<br><input type="number" min="0" step="0.01" style="width:110px" name="' . esc_attr(self::OPTION) . '[bobgo_' . esc_attr($size) . '_' . esc_attr($field) . ']" value="' . esc_attr($settings['bobgo_' . $size . '_' . $field] ?? '') . '"></label>';
             echo '</td></tr>';
