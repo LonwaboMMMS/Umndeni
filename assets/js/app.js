@@ -1,13 +1,14 @@
 (()=>{"use strict";
 const K={cart:"umndeni_shop_cart_v1",orders:"umndeni_shop_orders_v1",customer:"umndeni_shop_customer_v1"};
 const PRODUCTS=[
-{id:"umndeni-petroleum-jelly-100g",name:"Umndeni Petroleum Jelly",variant:"80 units × 100g",price:1800},
-{id:"umndeni-petroleum-jelly-250g",name:"Umndeni Petroleum Jelly",variant:"48 units × 250g",price:1920}
+{id:"umndeni-petroleum-jelly-125ml-80",name:"Umndeni Petroleum Jelly",variant:"80 units × 125ml",price:1800},
+{id:"umndeni-petroleum-jelly-125ml-24",name:"Umndeni Petroleum Jelly",variant:"24 units × 125ml",price:540},
+{id:"umndeni-petroleum-jelly-250ml-48",name:"Umndeni Petroleum Jelly",variant:"48 units × 250ml",price:1920}
 ];
 const money=n=>new Intl.NumberFormat("en-ZA",{style:"currency",currency:"ZAR",maximumFractionDigits:2}).format(Number(n)||0);
 const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},$=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 let cart=read(K.cart,[]),orders=read(K.orders,[]),customer=read(K.customer,{}),qty=1,filter="all",selectedProduct=PRODUCTS[0],checkoutQuote=null,selectedShippingRate=null;
-cart=cart.map(x=>x.id==="umndeni-petroleum-jelly"?{...x,id:PRODUCTS[0].id,variant:PRODUCTS[0].variant,price:PRODUCTS[0].price}:x);
+cart=cart.map(x=>{if(x.id==="umndeni-petroleum-jelly"||x.id==="umndeni-petroleum-jelly-100g")return {...x,...PRODUCTS[0]};if(x.id==="umndeni-petroleum-jelly-250g")return {...x,...PRODUCTS[2]};return x});
 const boxes=()=>cart.reduce((n,x)=>n+x.quantity,0),total=()=>cart.reduce((n,x)=>n+(Number(x.price)||0)*x.quantity,0),save=(k,v)=>localStorage.setItem(k,JSON.stringify(v)),esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])),date=v=>new Intl.DateTimeFormat("en-ZA",{day:"2-digit",month:"short",year:"numeric"}).format(new Date(v));
 function toast(s){let e=$("#toast");if(!e)return;e.textContent=s;e.classList.add("show");clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove("show"),2500)}
 function shared(){let v={cartBadge:boxes(),mobileCartBadge:boxes(),drawerItemCount:"("+boxes()+")",drawerOrderTotal:money(total()),statTotalOrders:orders.length,statPendingOrders:orders.filter(o=>o.status==="Awaiting confirmation").length,statCartItems:boxes(),ordersNavCount:orders.length,accountOrderCount:orders.length,currentYear:new Date().getFullYear()};Object.entries(v).forEach(([k,x])=>{let e=$("#"+k);if(e)e.textContent=x});let w=$("#welcomeName");if(w)w.textContent=customer.fullName?", "+customer.fullName.split(" ")[0]:"";let a=$(".avatar-button");if(a)a.textContent=(customer.fullName||"G")[0].toUpperCase();let r=$("#recentOrders");if(r)r.innerHTML=orders.length?orders.slice(0,3).map(o=>'<div class="recent-order-row"><div><strong>'+esc(o.number)+'</strong><small class="recent-date">'+date(o.createdAt)+'</small></div><span class="status-pill">'+esc(o.status)+'</span></div>').join(""):'<div class="empty-inline"><p>No orders yet.</p><small>Your recent orders will appear here.</small></div>';let featured=$(".product-price");if(featured)featured.textContent="Packages from R1,800"}
