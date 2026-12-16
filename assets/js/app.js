@@ -63,7 +63,7 @@ async function loadCheckoutAddresses(){
  function fillAddress(a){form.elements.address.value=a.street_address||"";form.elements.area.value=a.area||"";form.elements.city.value=a.city||"";form.elements.province.value=a.province||"";form.elements.postalCode.value=a.postal_code||"";if(a.recipient)form.elements.fullName.value=a.recipient;if(a.phone)form.elements.phone.value=a.phone;resetDeliveryQuote()}
  }catch(error){}
 }
-function updateSelectedProduct(){const select=$("#packageSelect");if(!select)return;const product=PRODUCTS.find(x=>x.id===select.value);if(!product)return;selectedProduct=product;const price=$("#productPrice");if(price)price.textContent=money(product.price);const label=$("#packageDescription");if(label)label.textContent=product.variant+" per package;}
+function updateSelectedProduct(){const select=$("#packageSelect");if(!select)return;const product=PRODUCTS.find(x=>x.id===select.value);if(!product)return;selectedProduct=product;const price=$("#productPrice");if(price)price.textContent=money(product.price);const label=$("#packageDescription");if(label)label.textContent=product.variant+" per package";}
 function init(){let p=document.body.dataset.page||"home";$$(".nav-link[data-page],.mobile-nav-link[data-page]").forEach(a=>a.classList.toggle("active",a.dataset.page===p));let crumb=$("#pageCrumb");if(crumb)crumb.textContent={"home":"Overview","shop":"Shop products","orders":"My orders","checkout":"Checkout","confirmation":"Order confirmation","account":"My account","help":"Help & support"}[p]||"Overview";const packageSelect=$("#packageSelect");
 if(packageSelect){
  packageSelect.addEventListener("change",e=>{e.stopPropagation();updateSelectedProduct()},true);
